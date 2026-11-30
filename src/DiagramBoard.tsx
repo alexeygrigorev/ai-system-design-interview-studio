@@ -155,7 +155,11 @@ function labelTextWidth(label: string) {
 function labelBounds(shape: DiagramShape, shapes: DiagramShape[]) {
   if (!shape.label) return null;
   const position = labelPosition(shape, shapes);
-  const textWidth = labelTextWidth(shape.label);
+  return labelBoundsAt(shape, position);
+}
+
+function labelBoundsAt(shape: DiagramShape, position: LabelPlacement) {
+  const textWidth = labelTextWidth(shape.label ?? "");
   const height = shapeLabelSize + 10;
 
   if (position.anchor === "start") {
@@ -217,7 +221,7 @@ function defaultSize(kind: PrimitiveKind) {
   return { width: 176, height: 64, type: "rect" as const };
 }
 
-function visualShapeBounds(shape: DiagramShape) {
+export function visualShapeBounds(shape: DiagramShape) {
   const bounds = shapeBounds(shape);
   const label = centerOf(shape);
 
@@ -294,7 +298,7 @@ function inferConnectionHandles(source: DiagramShape, target: DiagramShape) {
   return best;
 }
 
-function connectorEndpoints(shape: DiagramShape, shapes: DiagramShape[]) {
+export function connectorEndpoints(shape: DiagramShape, shapes: DiagramShape[]) {
   const source = shapes.find((candidate) => candidate.id === shape.sourceId);
   const target = shapes.find((candidate) => candidate.id === shape.targetId);
 
@@ -358,12 +362,11 @@ function attachedHandleSides(shape: DiagramShape, shapes: DiagramShape[]) {
 
 /** Side of an outside-labelled shape where its label goes: the first side with no connector attached. */
 export function nodeLabelSide(shape: DiagramShape, shapes: DiagramShape[]): HandleSide {
-  if (!shape.primitive || !outsideLabelPrimitives.has(shape.primitive)) return "bottom";
   const used = attachedHandleSides(shape, shapes);
   return labelSidePreference.find((side) => !used.has(side)) ?? "bottom";
 }
 
-function labelPosition(shape: DiagramShape, shapes: DiagramShape[]): LabelPlacement {
+export function labelPosition(shape: DiagramShape, shapes: DiagramShape[]): LabelPlacement {
   const label = centerOf(shape);
 
   if (shape.type === "arrow") {
@@ -375,13 +378,63 @@ function labelPosition(shape: DiagramShape, shapes: DiagramShape[]): LabelPlacem
     };
   }
 
-  if (shape.primitive && outsideLabelPrimitives.has(shape.primitive)) {
-    const visual = visualShapeBounds(shape);
-    const side = nodeLabelSide(shape, shapes);
+  // Keep inside labels in place until a bottom attachment would cross them.
+  // All components then share the same collision-aware outside placement.
+  const attached = attachedHandleSides(shape, shapes);
+  if (shape.primitive && (outsideLabelPrimitives.has(shape.primitive) || attached.has("bottom"))) {
+    return outsideLabelPosition(shape, shapes, attached);
+  }
+
+  if (shape.type === "note") {
+    return { x: shape.x + 14, y: shape.y + 30, anchor: "start" };
+  }
+
+  const position: LabelPlacement = {
+    x: label.x,
+    y: shape.primitive && boxGlyphs[shape.primitive]
+      ? shape.y + shape.height - 14
+      : shape.type === "ellipse" ? shape.y + shape.height - 15 : label.y + 6,
+    anchor: "middle"
+  };
+  const bounds = labelBoundsAt(shape, position);
+  const crossesLabel = shapes.some((edge) => {
+    if (edge.type !== "arrow" || (edge.sourceId !== shape.id && edge.targetId !== shape.id)) return false;
+    const { start, end } = connectorEndpoints(edge, shapes);
+    return segmentCrossesLabel(start, end, bounds);
+  });
+  return crossesLabel ? outsideLabelPosition(shape, shapes, attached) : position;
+}
+
+/** Diagonal connectors can cross a label even on a side with no attachment. */
+function segmentCrossesLabel(start: Point, end: Point, bounds: ReturnType<typeof labelBoundsAt>) {
+  let low = 0;
+  let high = 1;
+  for (const axis of ["x", "y"] as const) {
+    const min = bounds[axis] - 3;
+    const max = bounds[axis] + (axis === "x" ? bounds.width : bounds.height) + 3;
+    const delta = end[axis] - start[axis];
+    if (delta === 0) {
+      if (start[axis] < min || start[axis] > max) return false;
+    } else {
+      const a = (min - start[axis]) / delta;
+      const b = (max - start[axis]) / delta;
+      low = Math.max(low, Math.min(a, b));
+      high = Math.min(high, Math.max(a, b));
+      if (low > high) return false;
+    }
+  }
+  return true;
+}
+
+function outsideLabelPosition(shape: DiagramShape, shapes: DiagramShape[], attached: Set<string>): LabelPlacement {
+  const visual = visualShapeBounds(shape);
+  const segments = shapes
+    .filter((edge) => edge.type === "arrow" && (edge.sourceId === shape.id || edge.targetId === shape.id))
+    .map((edge) => connectorEndpoints(edge, shapes));
+  function candidate(side: HandleSide): LabelPlacement {
     if (side === "top") {
-      // The vector-index badge sticks out above the cylinder; keep the label clear of it.
       const gap = shape.primitive === "vector-index" ? 26 : 10;
-      return { x: label.x, y: visual.y - gap, anchor: "middle" };
+      return { x: visual.x + visual.width / 2, y: visual.y - gap, anchor: "middle" };
     }
     if (side === "right") {
       return { x: visual.x + visual.width + 10, y: visual.y + visual.height / 2 + 5, anchor: "start" };
@@ -389,22 +442,32 @@ function labelPosition(shape: DiagramShape, shapes: DiagramShape[]): LabelPlacem
     if (side === "left") {
       return { x: visual.x - 10, y: visual.y + visual.height / 2 + 5, anchor: "end" };
     }
-    return { x: label.x, y: visual.y + visual.height + (shape.primitive === "user" ? 14 : 18), anchor: "middle" };
+    return { x: visual.x + visual.width / 2, y: visual.y + visual.height + (shape.primitive === "user" ? 14 : 18), anchor: "middle" };
   }
-
-  if (shape.primitive && boxGlyphs[shape.primitive]) {
-    return { x: label.x, y: shape.y + shape.height - 14, anchor: "middle" };
+  function clear(position: LabelPlacement) {
+    const bounds = labelBoundsAt(shape, position);
+    return !segments.some(({ start, end }) => segmentCrossesLabel(start, end, bounds));
   }
-
-  if (shape.type === "ellipse") {
-    return { x: label.x, y: shape.y + shape.height - 15, anchor: "middle" };
+  for (const side of labelSidePreference) {
+    if (attached.has(side)) continue;
+    const position = candidate(side);
+    if (clear(position)) return position;
   }
-
-  if (shape.type === "note") {
-    return { x: shape.x + 14, y: shape.y + 30, anchor: "start" };
+  // If all handles are occupied, try corners rather than falling back onto an
+  // attached handle. Finite segments guarantee an expanding search terminates.
+  for (let ring = 1; ; ring++) {
+    for (const side of labelSidePreference) {
+      for (const direction of [-1, 1]) {
+        const position = candidate(side);
+        if (side === "top" || side === "bottom") {
+          position.x += direction * ring * (visual.width / 2 + labelTextWidth(shape.label ?? "") / 2 + 24);
+        } else {
+          position.y += direction * ring * (visual.height / 2 + shapeLabelSize + 24);
+        }
+        if (clear(position)) return position;
+      }
+    }
   }
-
-  return { x: label.x, y: label.y + 6, anchor: "middle" };
 }
 
 function editorAnchorPosition(shape: DiagramShape, shapes: DiagramShape[]): Point {
@@ -1095,7 +1158,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
   function renderNodeLabel(shape: DiagramShape) {
     if (!shape.label) return null;
     const placement = labelPosition(shape, shapes);
-    const outside = Boolean(shape.primitive && outsideLabelPrimitives.has(shape.primitive));
+    const outside = Boolean(shape.primitive && (outsideLabelPrimitives.has(shape.primitive) || attachedHandleSides(shape, shapes).has("bottom")));
     return (
       <text
         x={placement.x}
