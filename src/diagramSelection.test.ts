@@ -10,6 +10,7 @@ import {
   mergeMarqueeSelection,
   normalizeMarqueeRect,
   pasteClipboardShapes,
+  resolveMovedShapeIds,
   selectShapesInMarquee,
   shouldPanOnEmptyCanvas,
   shouldStartMarqueeOnEmptyCanvas,
@@ -175,4 +176,26 @@ test("copy and paste workflow preserves clipboard snapshot across multiple paste
 
   // Selecting only edges produces no clipboard entries.
   assert.deepEqual(extractClipboardShapes(shapes, ["e1"]), []);
+});
+
+test("resolveMovedShapeIds translates connected nodes for selected edges and detached edges directly", () => {
+  const detachedEdge: DiagramShape = {
+    id: "e-detached",
+    type: "arrow",
+    x: 10,
+    y: 20,
+    width: 100,
+    height: 40,
+    color: "c"
+  };
+  const shapes = [nodeA, nodeB, edgeAB, detachedEdge];
+
+  // Dragging a connected edge moves its source and target nodes so its endpoints move.
+  assert.deepEqual([...resolveMovedShapeIds(shapes, ["e1"])].sort(), ["a", "b"]);
+
+  // Dragging both a node and its connected edge deduplicates node IDs.
+  assert.deepEqual([...resolveMovedShapeIds(shapes, ["a", "e1"])].sort(), ["a", "b"]);
+
+  // Dragging a detached edge moves the edge itself.
+  assert.deepEqual([...resolveMovedShapeIds(shapes, ["e-detached"])], ["e-detached"]);
 });

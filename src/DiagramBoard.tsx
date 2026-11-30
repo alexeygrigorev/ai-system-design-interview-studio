@@ -29,6 +29,7 @@ import {
   mergeMarqueeSelection,
   normalizeMarqueeRect,
   pasteClipboardShapes,
+  resolveMovedShapeIds,
   selectShapesInMarquee,
   shouldPanOnEmptyCanvas,
   shouldStartMarqueeOnEmptyCanvas,
@@ -766,7 +767,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
         pendingClickCollapseRef.current = null;
       }
 
-      const draggableHit = targetHit.type !== "arrow" && nextSelectedIds.includes(targetHit.id) && canDragSelectedShape(tool);
+      const draggableHit = nextSelectedIds.includes(targetHit.id) && canDragSelectedShape(tool);
       setDragStart(draggableHit ? point : null);
       if (draggableHit) {
         dragSnapshotRef.current = shapes;
@@ -833,10 +834,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     const dx = point.x - dragStart.x;
     const dy = point.y - dragStart.y;
     if (dx !== 0 || dy !== 0) didDragRef.current = true;
-    const movedIds = new Set(
-      selectedIds.filter((id) => shapes.find((shape) => shape.id === id)?.type !== "arrow")
-    );
     setShapes((currentShapes) => {
+      const movedIds = resolveMovedShapeIds(currentShapes, selectedIds);
       const movedShapes = currentShapes.map((shape) => (
         movedIds.has(shape.id) ? { ...shape, x: shape.x + dx, y: shape.y + dy } : shape
       ));

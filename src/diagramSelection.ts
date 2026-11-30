@@ -139,6 +139,33 @@ export function canDragSelectedShape(tool: Tool): boolean {
   return tool === "hand" || tool === "select";
 }
 
+/**
+ * Resolves the set of shape IDs whose coordinates should translate when dragging
+ * `selectedIds`. Connected arrows translate their attached source and target
+ * nodes so endpoints move while staying connected; detached arrows translate directly.
+ */
+export function resolveMovedShapeIds(shapes: DiagramShape[], selectedIds: string[]): Set<string> {
+  const shapeById = new Map(shapes.map((shape) => [shape.id, shape]));
+  const movedIds = new Set<string>();
+  for (const id of selectedIds) {
+    const shape = shapeById.get(id);
+    if (!shape) continue;
+    if (shape.type === "arrow") {
+      const hasSource = Boolean(shape.sourceId && shapeById.has(shape.sourceId));
+      const hasTarget = Boolean(shape.targetId && shapeById.has(shape.targetId));
+      if (hasSource && hasTarget) {
+        movedIds.add(shape.sourceId!);
+        movedIds.add(shape.targetId!);
+      } else {
+        movedIds.add(shape.id);
+      }
+    } else {
+      movedIds.add(shape.id);
+    }
+  }
+  return movedIds;
+}
+
 export function extractClipboardShapes(shapes: DiagramShape[], selectedIds: string[]): DiagramShape[] {
   if (selectedIds.length === 0) return [];
   const selectedSet = new Set(selectedIds);
