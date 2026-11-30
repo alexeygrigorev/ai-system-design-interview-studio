@@ -1,6 +1,8 @@
 import {
+  Copy,
   Cpu,
   Database,
+  Hand,
   ListRestart,
   Minus,
   MousePointer2,
@@ -18,12 +20,18 @@ import type { ComponentType, Dispatch, ReactNode, SetStateAction } from "react";
 import { IndexIcon, QueueIcon } from "./diagramIcons";
 import { applyLabelEdit, CONNECTOR_LABEL_PLACEHOLDER, connectorLabelText, newConnectorShape } from "./diagramLabels";
 import {
+  canDragSelectedShape,
+  cloneSelectedShapes,
   deleteSelectedShapes,
+  extractClipboardShapes,
   isMultiSelectEvent,
   isTextInputTarget,
   mergeMarqueeSelection,
   normalizeMarqueeRect,
+  pasteClipboardShapes,
   selectShapesInMarquee,
+  shouldPanOnEmptyCanvas,
+  shouldStartMarqueeOnEmptyCanvas,
   toggleSelection
 } from "./diagramSelection";
 import type { DiagramShape, Point, PrimitiveKind, Tool } from "./types";
@@ -491,11 +499,12 @@ function findConnectorAt(shapes: DiagramShape[], point: Point) {
 }
 
 export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoardProps) {
-  const [tool, setTool] = useState<Tool>("select");
+  const [tool, setTool] = useState<Tool>("hand");
   const [componentKind, setComponentKind] = useState<PrimitiveKind>("service");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [dragStart, setDragStart] = useState<Point | null>(null);
   const [panStart, setPanStart] = useState<{ clientX: number; clientY: number; origin: Point } | null>(null);
+  const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [marquee, setMarquee] = useState<{ start: Point; current: Point; additive: boolean; baseSelection: string[] } | null>(null);
   const [connectorDrag, setConnectorDrag] = useState<{ sourceId: string; sourceHandleId: string; start: Point; current: Point } | null>(null);
   const [reattachDrag, setReattachDrag] = useState<{ arrowId: string; endpoint: "source" | "target"; fixed: Point; current: Point } | null>(null);
@@ -514,20 +523,32 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
   const dragSnapshotRef = useRef<DiagramShape[] | null>(null);
   const didDragRef = useRef(false);
   const pendingClickCollapseRef = useRef<string | null>(null);
+  const panClearSelectionOnClickRef = useRef(false);
+  const isSpacePressedRef = useRef(false);
+  const nonComponentToolRef = useRef<"hand" | "select">("hand");
+  const clipboardRef = useRef<DiagramShape[]>([]);
+  const pasteCountRef = useRef(0);
+  const zoomedViewBoxRef = useRef({ x: 0, y: 0, width: 1200, height: 760 });
   const skipNextEditCommitRef = useRef(false);
   const lastClickRef = useRef<{ shapeId: string; point: Point; time: number } | null>(null);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedNodeCount = useMemo(
+    () => shapes.filter((shape) => shape.type !== "arrow" && selectedIdSet.has(shape.id)).length,
+    [selectedIdSet, shapes]
+  );
   const selectedShape = selectedIds.length === 1 ? (shapes.find((shape) => shape.id === selectedIds[0]) ?? null) : null;
   const editingShape = shapes.find((shape) => shape.id === editingId) ?? null;
   const canvasClass = useMemo(() => (
     [
       "drawing-surface",
+      tool === "hand" ? "hand-mode" : "",
       tool === "select" ? "selecting" : "",
+      isSpacePressed ? "space-panning" : "",
       panStart ? "panning" : "",
       draggingComponentKind ? "component-dropping" : ""
     ].filter(Boolean).join(" ")
-  ), [draggingComponentKind, panStart, tool]);
+  ), [draggingComponentKind, isSpacePressed, panStart, tool]);
   const zoomedViewBox = useMemo(() => {
     const width = canvasViewBox.width / zoom;
     const height = canvasViewBox.height / zoom;
@@ -538,6 +559,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       height
     };
   }, [canvasViewBox, pan, zoom]);
+  zoomedViewBoxRef.current = zoomedViewBox;
 
   function toCanvasPoint(event: { clientX: number; clientY: number }) {
     const svg = svgRef.current;
@@ -603,7 +625,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     };
     commitShapes((currentShapes) => [...currentShapes, next]);
     setSelectedIds([next.id]);
-    setTool("select");
+    setTool(nonComponentToolRef.current);
     if (kind === "vector-index" && screenPoint) {
       setIndexChooser({ x: screenPoint.x, y: screenPoint.y, shapeId: next.id });
     } else {
@@ -650,7 +672,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       : [next];
     commitShapes((currentShapes) => [...currentShapes, ...nextShapes]);
     setSelectedIds([next.id]);
-    setTool("select");
+    setTool(nonComponentToolRef.current);
   }
 
   function addConnector(sourceId: string, sourceHandleId: string, target: DiagramShape, targetPoint: Point) {
@@ -672,7 +694,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     setEditingId(next.id);
     setEditingLabel("");
     setConnectorDrag(null);
-    setTool("select");
+    setTool(nonComponentToolRef.current);
   }
 
   function openEditor(shape: DiagramShape) {
@@ -704,9 +726,18 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     const hit = findShapeAt(shapes, point) ?? findLabelAt(shapes, point);
     const connectorHit = hit ? undefined : findConnectorAt(shapes, point);
 
-    if (tool === "component") {
+    if (tool === "component" && event.button === 0 && !isSpacePressedRef.current) {
       event.stopPropagation();
       addComponent(point, { x: event.clientX, y: event.clientY });
+      return;
+    }
+
+    if (event.button === 1 || isSpacePressedRef.current || (tool === "select" && event.altKey && !hit && !connectorHit)) {
+      if (event.button === 1) event.preventDefault();
+      panClearSelectionOnClickRef.current = false;
+      setPanStart({ clientX: event.clientX, clientY: event.clientY, origin: pan });
+      didDragRef.current = false;
+      event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
 
@@ -714,13 +745,6 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       event.preventDefault();
       openEditor(hit);
       setDragStart(null);
-      return;
-    }
-
-    if (tool === "select" && (event.button === 1 || (event.altKey && !hit && !connectorHit))) {
-      setPanStart({ clientX: event.clientX, clientY: event.clientY, origin: pan });
-      didDragRef.current = false;
-      event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
 
@@ -742,7 +766,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
         pendingClickCollapseRef.current = null;
       }
 
-      const draggableHit = targetHit.type !== "arrow" && nextSelectedIds.includes(targetHit.id);
+      const draggableHit = targetHit.type !== "arrow" && nextSelectedIds.includes(targetHit.id) && canDragSelectedShape(tool);
       setDragStart(draggableHit ? point : null);
       if (draggableHit) {
         dragSnapshotRef.current = shapes;
@@ -752,7 +776,16 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       return;
     }
 
-    if (tool === "select") {
+    if (shouldPanOnEmptyCanvas(tool)) {
+      pendingClickCollapseRef.current = null;
+      panClearSelectionOnClickRef.current = !additive;
+      setPanStart({ clientX: event.clientX, clientY: event.clientY, origin: pan });
+      didDragRef.current = false;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+
+    if (shouldStartMarqueeOnEmptyCanvas(tool)) {
       pendingClickCollapseRef.current = null;
       if (!additive) setSelectedIds([]);
       setDragStart(null);
@@ -795,7 +828,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       }
       return;
     }
-    if (tool !== "select" || selectedIds.length === 0 || !dragStart) return;
+    if (!canDragSelectedShape(tool) || selectedIds.length === 0 || !dragStart) return;
     const point = toCanvasPoint(event);
     const dx = point.x - dragStart.x;
     const dy = point.y - dragStart.y;
@@ -857,6 +890,15 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       setMarquee(null);
       return;
     }
+    if (panStart) {
+      if (!didDragRef.current && panClearSelectionOnClickRef.current) {
+        setSelectedIds([]);
+      }
+      panClearSelectionOnClickRef.current = false;
+      setPanStart(null);
+      didDragRef.current = false;
+      return;
+    }
     if (!didDragRef.current && pendingClickCollapseRef.current) {
       setSelectedIds([pendingClickCollapseRef.current]);
     }
@@ -864,13 +906,15 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     if (didDragRef.current && dragSnapshotRef.current) {
       rememberHistory(dragSnapshotRef.current);
     }
-    setPanStart(null);
     dragSnapshotRef.current = null;
     didDragRef.current = false;
     setDragStart(null);
   }
 
   function selectTool(nextTool: Tool) {
+    if (nextTool === "hand" || nextTool === "select") {
+      nonComponentToolRef.current = nextTool;
+    }
     setTool(nextTool);
     setConnectorDrag(null);
     setPanStart(null);
@@ -915,6 +959,36 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     setContextMenu(null);
   }
 
+  function duplicateSelected() {
+    const { clonedShapes, clonedIds } = cloneSelectedShapes(shapes, selectedIds);
+    if (clonedShapes.length === 0) return;
+    commitShapes((currentShapes) => [...currentShapes, ...clonedShapes]);
+    setSelectedIds(clonedIds);
+    setContextMenu(null);
+    setIndexChooser(null);
+  }
+
+  function copySelected() {
+    const extracted = extractClipboardShapes(shapes, selectedIds);
+    if (extracted.length === 0) return false;
+    clipboardRef.current = extracted;
+    pasteCountRef.current = 0;
+    return true;
+  }
+
+  function pasteClipboard() {
+    if (clipboardRef.current.length === 0) return false;
+    pasteCountRef.current += 1;
+    const offset = { x: 28 * pasteCountRef.current, y: 28 * pasteCountRef.current };
+    const { clonedShapes, clonedIds } = pasteClipboardShapes(clipboardRef.current, offset);
+    if (clonedShapes.length === 0) return false;
+    commitShapes((currentShapes) => [...currentShapes, ...clonedShapes]);
+    setSelectedIds(clonedIds);
+    setContextMenu(null);
+    setIndexChooser(null);
+    return true;
+  }
+
   function undo() {
     const previousShapes = undoStack.at(-1);
     if (!previousShapes) return;
@@ -941,7 +1015,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     setReattachDrag(null);
     setContextMenu(null);
     setIndexChooser(null);
-    setTool("select");
+    nonComponentToolRef.current = "hand";
+    setTool("hand");
   }
 
   function startEditing(event: React.MouseEvent<SVGGElement>, shape: DiagramShape) {
@@ -1075,9 +1150,32 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       if (editingId !== null || isTextInputTarget(event.target)) {
         return;
       }
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (!isSpacePressedRef.current) {
+          isSpacePressedRef.current = true;
+          setIsSpacePressed(true);
+        }
+        return;
+      }
       if ((event.key === "Delete" || event.key === "Backspace") && selectedIds.length > 0) {
         event.preventDefault();
         deleteSelected();
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {
+        event.preventDefault();
+        duplicateSelected();
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
+        const activeTextSelection = window.getSelection()?.toString();
+        if (!activeTextSelection && copySelected()) {
+          event.preventDefault();
+        }
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
+        if (pasteClipboard()) {
+          event.preventDefault();
+        }
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
         event.preventDefault();
@@ -1092,18 +1190,61 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       if (event.key === "Escape") cancelEditing();
     }
 
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.code === "Space" && isSpacePressedRef.current) {
+        isSpacePressedRef.current = false;
+        setIsSpacePressed(false);
+      }
+    }
+
+    function onBlur() {
+      if (isSpacePressedRef.current) {
+        isSpacePressedRef.current = false;
+        setIsSpacePressed(false);
+      }
+    }
+
     function onPointerDown() {
       setContextMenu(null);
       setIndexChooser(null);
     }
 
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     window.addEventListener("pointerdown", onPointerDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
       window.removeEventListener("pointerdown", onPointerDown);
     };
   }, [editingId, redoStack, selectedIds, shapes, undoStack]);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+
+    function onWheel(event: WheelEvent) {
+      const currentSvg = svgRef.current;
+      if (!currentSvg) return;
+      event.preventDefault();
+      if (event.ctrlKey || event.metaKey) {
+        const delta = event.deltaY < 0 ? 0.1 : -0.1;
+        setZoom((current) => Math.min(maxZoom, Math.max(minZoom, Math.round((current + delta) * 10) / 10)));
+        return;
+      }
+      const rect = currentSvg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const viewBox = zoomedViewBoxRef.current;
+      const dx = (event.deltaX * viewBox.width) / rect.width;
+      const dy = (event.deltaY * viewBox.height) / rect.height;
+      setPan((current) => ({ x: current.x + dx, y: current.y + dy }));
+    }
+
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => svg.removeEventListener("wheel", onWheel);
+  }, []);
 
   useEffect(() => {
     if (!editingId) return;
@@ -1186,8 +1327,35 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     <section className="board-panel simple-board" aria-label="Architecture diagram board">
       <div className="board-toolbar simple-toolbar">
         <div className="tool-strip" aria-label="Diagram actions">
-          <button className={tool === "select" ? "icon-button active" : "icon-button"} onClick={() => selectTool("select")} title="Pointer" type="button">
+          <button
+            aria-label="Hand tool"
+            aria-pressed={tool === "hand"}
+            className={tool === "hand" ? "icon-button active" : "icon-button"}
+            onClick={() => selectTool("hand")}
+            title="Hand (pan canvas)"
+            type="button"
+          >
+            <Hand size={18} />
+          </button>
+          <button
+            aria-label="Cursor tool"
+            aria-pressed={tool === "select"}
+            className={tool === "select" ? "icon-button active" : "icon-button"}
+            onClick={() => selectTool("select")}
+            title="Cursor (select)"
+            type="button"
+          >
             <MousePointer2 size={18} />
+          </button>
+          <button
+            aria-label="Duplicate selected"
+            className="icon-button"
+            disabled={selectedNodeCount === 0}
+            onClick={duplicateSelected}
+            title="Duplicate selected (Ctrl/Cmd+D)"
+            type="button"
+          >
+            <Copy size={17} />
           </button>
         </div>
         <div className="component-toolbar" aria-label="Component types">
@@ -1613,6 +1781,12 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                 </button>
               )}
             </>
+          )}
+          {contextMenu.shapeId && selectedNodeCount > 0 && (
+            <button onClick={duplicateSelected} type="button">
+              <Copy size={16} />
+              Duplicate
+            </button>
           )}
           {contextMenu.shapeId && (
             <button className="danger" onClick={deleteSelected} disabled={!selectedIds.includes(contextMenu.shapeId)} type="button">

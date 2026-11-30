@@ -772,11 +772,32 @@ button:disabled {
   user-select: none;
 }
 
-.drawing-surface.selecting {
+.drawing-surface.hand-mode {
   cursor: grab;
 }
 
-.drawing-surface.panning {
+.drawing-surface.hand-mode [data-shape-id],
+.drawing-surface.hand-mode [data-shape-id] * {
+  cursor: default;
+}
+
+.drawing-surface.hand-mode [data-shape-id] text {
+  pointer-events: auto;
+}
+
+.drawing-surface.selecting {
+  cursor: default;
+}
+
+.drawing-surface.space-panning,
+.drawing-surface.space-panning [data-shape-id],
+.drawing-surface.space-panning [data-shape-id] * {
+  cursor: grab;
+}
+
+.drawing-surface.panning,
+.drawing-surface.panning [data-shape-id],
+.drawing-surface.panning [data-shape-id] * {
   cursor: grabbing;
 }
 

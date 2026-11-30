@@ -1,4 +1,4 @@
-import type { DiagramShape, Point } from "./types";
+import type { DiagramShape, Point, Tool } from "./types";
 
 export interface RectBounds {
   x: number;
@@ -125,4 +125,74 @@ export function isTextInputTarget(target: EventTarget | null): boolean {
   const el = target as { tagName?: string; isContentEditable?: boolean };
   const tagName = el.tagName?.toUpperCase();
   return tagName === "INPUT" || tagName === "TEXTAREA" || tagName === "SELECT" || Boolean(el.isContentEditable);
+}
+
+export function shouldPanOnEmptyCanvas(tool: Tool): boolean {
+  return tool === "hand";
+}
+
+export function shouldStartMarqueeOnEmptyCanvas(tool: Tool): boolean {
+  return tool === "select";
+}
+
+export function canDragSelectedShape(tool: Tool): boolean {
+  return tool === "hand" || tool === "select";
+}
+
+export function extractClipboardShapes(shapes: DiagramShape[], selectedIds: string[]): DiagramShape[] {
+  if (selectedIds.length === 0) return [];
+  const selectedSet = new Set(selectedIds);
+  const nodes = shapes.filter((shape) => shape.type !== "arrow" && selectedSet.has(shape.id));
+  if (nodes.length === 0) return [];
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const edges = shapes.filter(
+    (shape) => shape.type === "arrow" && shape.sourceId && shape.targetId && nodeIds.has(shape.sourceId) && nodeIds.has(shape.targetId)
+  );
+  return [...nodes.map((node) => ({ ...node })), ...edges.map((edge) => ({ ...edge }))];
+}
+
+export function pasteClipboardShapes(
+  clipboardShapes: DiagramShape[],
+  offset: Point = { x: 28, y: 28 },
+  createId: () => string = () => crypto.randomUUID()
+): { clonedShapes: DiagramShape[]; clonedIds: string[] } {
+  const nodes = clipboardShapes.filter((shape) => shape.type !== "arrow");
+  if (nodes.length === 0) return { clonedShapes: [], clonedIds: [] };
+
+  const idMap = new Map<string, string>();
+  const clonedNodes = nodes.map((node) => {
+    const nextId = createId();
+    idMap.set(node.id, nextId);
+    return {
+      ...node,
+      id: nextId,
+      x: node.x + offset.x,
+      y: node.y + offset.y
+    };
+  });
+
+  const clonedEdges = clipboardShapes
+    .filter((shape) => shape.type === "arrow" && shape.sourceId && shape.targetId && idMap.has(shape.sourceId) && idMap.has(shape.targetId))
+    .map((edge) => ({
+      ...edge,
+      id: createId(),
+      sourceId: idMap.get(edge.sourceId!)!,
+      targetId: idMap.get(edge.targetId!)!,
+      x: edge.x + offset.x,
+      y: edge.y + offset.y
+    }));
+
+  return {
+    clonedShapes: [...clonedNodes, ...clonedEdges],
+    clonedIds: clonedNodes.map((node) => node.id)
+  };
+}
+
+export function cloneSelectedShapes(
+  shapes: DiagramShape[],
+  selectedIds: string[],
+  offset: Point = { x: 28, y: 28 },
+  createId: () => string = () => crypto.randomUUID()
+): { clonedShapes: DiagramShape[]; clonedIds: string[] } {
+  return pasteClipboardShapes(extractClipboardShapes(shapes, selectedIds), offset, createId);
 }

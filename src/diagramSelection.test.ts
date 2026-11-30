@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canDragSelectedShape,
+  cloneSelectedShapes,
   deleteSelectedShapes,
+  extractClipboardShapes,
   isMultiSelectEvent,
   isTextInputTarget,
   mergeMarqueeSelection,
   normalizeMarqueeRect,
+  pasteClipboardShapes,
   selectShapesInMarquee,
+  shouldPanOnEmptyCanvas,
+  shouldStartMarqueeOnEmptyCanvas,
   toggleSelection
 } from "./diagramSelection";
 import type { DiagramShape } from "./types";
@@ -104,4 +110,69 @@ test("isTextInputTarget ignores Delete/Backspace while typing in inputs, textare
   assert.equal(isTextInputTarget({ tagName: "DIV", isContentEditable: true } as unknown as EventTarget), true);
   assert.equal(isTextInputTarget({ tagName: "svg" } as unknown as EventTarget), false);
   assert.equal(isTextInputTarget(null), false);
+});
+
+test("tool mode helpers enforce Hand pan vs Cursor marquee while allowing element drag in both", () => {
+  assert.equal(shouldPanOnEmptyCanvas("hand"), true);
+  assert.equal(shouldPanOnEmptyCanvas("select"), false);
+  assert.equal(shouldPanOnEmptyCanvas("component"), false);
+
+  assert.equal(shouldStartMarqueeOnEmptyCanvas("hand"), false);
+  assert.equal(shouldStartMarqueeOnEmptyCanvas("select"), true);
+  assert.equal(shouldStartMarqueeOnEmptyCanvas("component"), false);
+
+  assert.equal(canDragSelectedShape("hand"), true);
+  assert.equal(canDragSelectedShape("select"), true);
+  assert.equal(canDragSelectedShape("component"), false);
+});
+
+test("cloneSelectedShapes duplicates selected nodes with offset, preserves labels/type, and clones internal edges only", () => {
+  const labeledEdgeAB: DiagramShape = { ...edgeAB, label: "reads" };
+  const shapes = [nodeA, nodeB, nodeC, labeledEdgeAB, edgeBC];
+
+  let nextId = 0;
+  const createId = () => `clone-${++nextId}`;
+  const { clonedShapes, clonedIds } = cloneSelectedShapes(shapes, ["a", "b", "e1", "e2"], { x: 28, y: 28 }, createId);
+
+  assert.deepEqual(clonedIds, ["clone-1", "clone-2"]);
+  assert.equal(clonedShapes.length, 3);
+
+  const [clonedA, clonedB, clonedEdge] = clonedShapes;
+  assert.equal(clonedA.type, nodeA.type);
+  assert.equal(clonedA.primitive, nodeA.primitive);
+  assert.equal(clonedA.label, "API");
+  assert.equal(clonedA.x, nodeA.x + 28);
+  assert.equal(clonedA.y, nodeA.y + 28);
+
+  assert.equal(clonedB.type, nodeB.type);
+  assert.equal(clonedB.primitive, nodeB.primitive);
+  assert.equal(clonedB.label, "DB");
+  assert.equal(clonedB.x, nodeB.x + 28);
+  assert.equal(clonedB.y, nodeB.y + 28);
+
+  // Only edgeAB has both endpoints in the cloned set; edgeBC is not cloned.
+  assert.equal(clonedEdge.type, "arrow");
+  assert.equal(clonedEdge.sourceId, "clone-1");
+  assert.equal(clonedEdge.targetId, "clone-2");
+  assert.equal(clonedEdge.label, "reads");
+});
+
+test("copy and paste workflow preserves clipboard snapshot across multiple pastes with distinct IDs", () => {
+  const shapes = [nodeA, nodeB, edgeAB];
+  const clipboard = extractClipboardShapes(shapes, ["a", "b"]);
+  assert.equal(clipboard.length, 3);
+
+  let nextId = 0;
+  const createId = () => `paste-${++nextId}`;
+  const paste1 = pasteClipboardShapes(clipboard, { x: 28, y: 28 }, createId);
+  const paste2 = pasteClipboardShapes(clipboard, { x: 56, y: 56 }, createId);
+
+  assert.deepEqual(paste1.clonedIds, ["paste-1", "paste-2"]);
+  assert.deepEqual(paste2.clonedIds, ["paste-4", "paste-5"]);
+  assert.equal(paste2.clonedShapes[0].x, nodeA.x + 56);
+  assert.equal(paste2.clonedShapes[2].sourceId, "paste-4");
+  assert.equal(paste2.clonedShapes[2].targetId, "paste-5");
+
+  // Selecting only edges produces no clipboard entries.
+  assert.deepEqual(extractClipboardShapes(shapes, ["e1"]), []);
 });
