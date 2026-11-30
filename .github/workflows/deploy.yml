@@ -3,6 +3,8 @@ name: Deploy
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -29,12 +31,29 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
+
+  zai-model-probe:
+    name: Z.AI model probe
+    runs-on: ubuntu-latest
+    # Secrets are unavailable to fork PRs; same-repo PRs and main pushes get the real call.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - name: Confirm the configured model id with a real call
+        env:
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+        run: bash scripts/probe-zai-model.sh
 
   deploy:
     name: Deploy
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, zai-model-probe]
+    if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v5
 

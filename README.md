@@ -32,9 +32,13 @@ unless the configured URL already includes `/v1` or `/v1/messages`.
 
 ```bash
 ZAI_API_KEY=your-zai-api-key
-ZAI_MODEL=glm-5.2
+ZAI_MODEL=glm-5.3-flash
 ZAI_BASE_URL=https://api.z.ai/api/anthropic
 ```
+
+The deployed model is the `ZaiModel` default in `infra/cloudformation.yaml`; `scripts/deploy.sh`
+reads that default and passes it explicitly on every deploy (set `ZAI_MODEL` to override).
+`scripts/probe-zai-model.sh` makes one real call to confirm the id is accepted; CI runs it on PRs.
 
 ## Build
 

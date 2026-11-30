@@ -356,6 +356,16 @@ function formatNotes(notes: DiagramArtifact[]) {
     .map((artifact) => `- ${simpleName(artifact)}`);
 }
 
+// Older clients stamped "Connection" on every new connector; it is not a label the
+// candidate wrote, so it is treated like an empty label and never sent onwards.
+const LEGACY_DEFAULT_CONNECTOR_LABEL = "connection";
+
+export function connectorLabelSuffix(arrow: Pick<DiagramArtifact, "label">) {
+  const label = arrow.label ? normalizeText(arrow.label) : "";
+  if (!label || label.toLowerCase() === LEGACY_DEFAULT_CONNECTOR_LABEL) return "";
+  return ` (${label})`;
+}
+
 function formatRelationships(arrows: DiagramArtifact[], connectableArtifacts: DiagramArtifact[]) {
   if (!arrows.length) return { lines: ["- None detected."], connectedIds: new Set<string>() };
 
@@ -367,7 +377,7 @@ function formatRelationships(arrows: DiagramArtifact[], connectableArtifacts: Di
     if (explicitSource && explicitTarget) {
       connectedIds.add(explicitSource.id);
       connectedIds.add(explicitTarget.id);
-      return `- ${simpleName(explicitSource)} -> ${simpleName(explicitTarget)}`;
+      return `- ${simpleName(explicitSource)} -> ${simpleName(explicitTarget)}${connectorLabelSuffix(arrow)}`;
     }
 
     if (!arrow.start || !arrow.end) {
@@ -380,7 +390,7 @@ function formatRelationships(arrows: DiagramArtifact[], connectableArtifacts: Di
     if (target) connectedIds.add(target.artifact.id);
 
     const relationship = source && target
-      ? `${simpleName(source.artifact)} -> ${simpleName(target.artifact)}`
+      ? `${simpleName(source.artifact)} -> ${simpleName(target.artifact)}${connectorLabelSuffix(arrow)}`
       : "Unconnected connector";
 
     return `- ${relationship}`;

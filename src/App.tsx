@@ -1,7 +1,8 @@
 import { Download, FileText, Lightbulb, ListRestart, Loader2, MessagesSquare, Moon, MoreVertical, Play, Redo2, RotateCcw, Send, Sun, Trash2, Undo2, User } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getHealth, requestInterviewBrief, requestInterviewTurnStream, type HealthStatus } from "./api";
 import { DiagramBoard } from "./DiagramBoard";
+import { connectorLabelText, withoutPlaceholderConnectorLabels } from "./diagramLabels";
 import { interviewProblems } from "./questionBank";
 import type { CandidateLevel, ChatMessage, DiagramShape, InterviewBrief, Persona, SessionConfig } from "./types";
 
@@ -172,7 +173,8 @@ function diagramTextSummary(shapes: DiagramShape[]) {
       if (!source || !target) return "- Unconnected connector";
       connectedIds.add(source.id);
       connectedIds.add(target.id);
-      const label = arrow.label ? ` (${arrow.label})` : "";
+      const edgeLabel = connectorLabelText(arrow.label);
+      const label = edgeLabel ? ` (${edgeLabel})` : "";
       return `- ${shapeName(source)} -> ${shapeName(target)}${label}`;
     })
     : ["- None detected."];
@@ -258,7 +260,7 @@ function App() {
   const [activeBrief, setActiveBrief] = useState<InterviewBrief | undefined>(persistedState.activeBrief);
   const [messages, setMessages] = useState<ChatMessage[]>(persistedState.messages ?? []);
   const [answer, setAnswer] = useState(persistedState.answer ?? "");
-  const [shapes, setShapes] = useState<DiagramShape[]>(persistedState.shapes ?? []);
+  const [shapes, setShapes] = useState<DiagramShape[]>(() => withoutPlaceholderConnectorLabels(persistedState.shapes ?? []));
   const [busy, setBusy] = useState(false);
   const [preparingOpening, setPreparingOpening] = useState(false);
   const [error, setError] = useState("");
@@ -268,6 +270,9 @@ function App() {
   const [activeTopic, setActiveTopic] = useState(persistedState.activeTopic ?? interviewProblems[0].title);
   const [remainingSeconds, setRemainingSeconds] = useState(persistedState.remainingSeconds ?? duration * 60);
   const [cornerPanel, setCornerPanel] = useState<"hints" | "diagram" | null>(null);
+  const [activeHintId, setActiveHintId] = useState<string | null>(null);
+  const [cornerPopoverMaxHeight, setCornerPopoverMaxHeight] = useState<number | undefined>(undefined);
+  const cornerToolsRef = useRef<HTMLDivElement | null>(null);
   const [checkedHints, setCheckedHints] = useState<string[]>([]);
   const sessionMenuRef = useRef<HTMLDetailsElement | null>(null);
   const customProblemRef = useRef<HTMLTextAreaElement | null>(null);
@@ -283,6 +288,23 @@ function App() {
     brief: activeBrief
   }), [activeBrief, activeConstraints, activePersona, activeTopic, duration, level]);
   const diagramSummary = useMemo(() => diagramTextSummary(shapes), [shapes]);
+
+  // Keep the corner popover between the board toolbar and the corner buttons so it
+  // never runs off-screen on short (phone) canvases.
+  useLayoutEffect(() => {
+    if (!cornerPanel) return;
+    function fitCornerPopover() {
+      const tools = cornerToolsRef.current;
+      const row = tools?.querySelector(".corner-tool-row");
+      const toolbar = tools?.parentElement?.querySelector(".board-toolbar");
+      if (!row || !toolbar) return;
+      const available = row.getBoundingClientRect().top - toolbar.getBoundingClientRect().bottom - 16;
+      setCornerPopoverMaxHeight(Math.max(120, Math.min(420, Math.floor(available))));
+    }
+    fitCornerPopover();
+    window.addEventListener("resize", fitCornerPopover);
+    return () => window.removeEventListener("resize", fitCornerPopover);
+  }, [cornerPanel]);
 
   const providerReady = Boolean(health?.ok && health.ready);
   function missingProviderMessage() {
@@ -580,7 +602,7 @@ function App() {
       setActiveConstraints(loadedSession.constraints ?? []);
       setActiveBrief(loadedSession.brief);
       setMessages(loadedMessages);
-      setShapes(loadedShapes);
+      setShapes(withoutPlaceholderConnectorLabels(loadedShapes));
       setAnswer(loadedAnswer);
       setRemainingSeconds(loadedRemainingSeconds);
       setCornerPanel(null);
@@ -729,37 +751,53 @@ function App() {
             </>
           )}
         />
-        <div className="canvas-corner-tools">
-          {cornerPanel === "hints" && (
-            <div className="corner-popover" role="dialog" aria-label="Interview hints">
-              <ul className="hint-checklist">
-                {interviewHints.map((hint) => {
-                  const checked = checkedHints.includes(hint.id);
-                  return (
-                    <li key={hint.id} className={checked ? "hint-item checked" : "hint-item"}>
-                      <label>
-                        <input
-                          checked={checked}
-                          onChange={(event) => {
-                            setCheckedHints((current) => (
-                              event.target.checked
-                                ? [...current, hint.id]
-                                : current.filter((id) => id !== hint.id)
-                            ));
-                          }}
-                          type="checkbox"
-                        />
-                        <span>{hint.label}</span>
-                      </label>
-                      <div className="hint-explanation">{hint.explanation}</div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
+        <div className="canvas-corner-tools" ref={cornerToolsRef}>
+          {cornerPanel === "hints" && (() => {
+            const activeHint = interviewHints.find((hint) => hint.id === activeHintId);
+            return (
+              <div className="corner-popover hints-popover" role="dialog" aria-label="Interview hints" style={{ maxHeight: cornerPopoverMaxHeight }}>
+                <ul className="hint-checklist">
+                  {interviewHints.map((hint) => {
+                    const checked = checkedHints.includes(hint.id);
+                    return (
+                      <li
+                        key={hint.id}
+                        className={[
+                          "hint-item",
+                          checked ? "checked" : "",
+                          hint.id === activeHintId ? "active" : ""
+                        ].filter(Boolean).join(" ")}
+                        onFocus={() => setActiveHintId(hint.id)}
+                        onMouseEnter={() => setActiveHintId(hint.id)}
+                      >
+                        <label>
+                          <input
+                            aria-describedby={hint.id === activeHintId ? "hint-detail" : undefined}
+                            checked={checked}
+                            onChange={(event) => {
+                              setCheckedHints((current) => (
+                                event.target.checked
+                                  ? [...current, hint.id]
+                                  : current.filter((id) => id !== hint.id)
+                              ));
+                            }}
+                            type="checkbox"
+                          />
+                          <span>{hint.label}</span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {/* Explanation lives inside the panel (not a floating tooltip) so it never covers the list. */}
+                <p className={activeHint ? "hint-detail" : "hint-detail empty"} id="hint-detail" aria-live="polite">
+                  {activeHint ? activeHint.explanation : "Hover or focus a hint to see what to cover."}
+                </p>
+              </div>
+            );
+          })()}
           {cornerPanel === "diagram" && (
-            <div className="corner-popover diagram-text-popover" role="dialog" aria-label="AI-visible diagram text">
+            <div className="corner-popover diagram-text-popover" role="dialog" aria-label="AI-visible diagram text" style={{ maxHeight: cornerPopoverMaxHeight ? Math.min(280, cornerPopoverMaxHeight) : undefined }}>
               <pre>{diagramSummary}</pre>
             </div>
           )}
