@@ -23,6 +23,15 @@ const DEFAULT_BASE_URL = "https://api.z.ai/api/anthropic";
 const DEFAULT_MODEL = "glm-5.3-flash";
 const ANTHROPIC_VERSION = "2023-06-01";
 
+// glm-5.3-flash reasons by default on the Anthropic-compatible endpoint. Its
+// thinking block counts against max_tokens, so short calls (the 380-token brief)
+// end with stop_reason=max_tokens and no text block at all. The interviewer
+// needs fast plain answers, so thinking is off unless ZAI_THINKING=enabled.
+function thinkingConfig() {
+  const mode = process.env.ZAI_THINKING?.trim().toLowerCase();
+  return mode === "enabled" ? { type: "enabled" as const } : { type: "disabled" as const };
+}
+
 function buildMessagesUrl(baseUrl: string) {
   const normalized = baseUrl.trim().replace(/\/+$/, "");
   if (normalized.endsWith("/v1/messages")) {
@@ -52,7 +61,7 @@ function providerErrorMessage(body: AnthropicResponse | null, response: Response
   return `Z.AI request failed (HTTP ${response.status}${statusText}${codeText})${messageText}`;
 }
 
-function toAnthropicPayload(messages: ChatMessage[], model: string, options: CallOptions = {}, stream = false) {
+export function toAnthropicPayload(messages: ChatMessage[], model: string, options: CallOptions = {}, stream = false) {
   const system = messages
     .filter((message) => message.role === "system")
     .map((message) => message.content.trim())
@@ -94,13 +103,14 @@ function toAnthropicPayload(messages: ChatMessage[], model: string, options: Cal
     model,
     max_tokens: options.maxTokens ?? 2048,
     temperature: options.temperature ?? 0.35,
+    thinking: thinkingConfig(),
     ...(stream ? { stream: true } : {}),
     ...(system ? { system } : {}),
     messages: conversation
   };
 }
 
-function parseTextContent(body: AnthropicResponse | null) {
+export function parseTextContent(body: AnthropicResponse | null) {
   const content = body?.content;
   if (typeof content === "string") {
     return content.trim();
@@ -151,23 +161,32 @@ export async function callZai(messages: ChatMessage[], options: CallOptions = {}
 
   const content = parseTextContent(body);
   if (!content) {
+    const stopReason = (body as { stop_reason?: string } | null)?.stop_reason;
+    console.error(`Z.AI empty text: model=${model} stop_reason=${stopReason ?? "unknown"} blocks=${Array.isArray(body?.content) ? body.content.map((block) => block?.type).join(",") : typeof body?.content}`);
     throw new Error("Z.AI returned an empty response");
   }
 
   return content;
 }
 
-function parseStreamText(line: string) {
+export function parseStreamText(line: string) {
   if (!line.startsWith("data:")) return "";
   const payload = line.slice(5).trim();
   if (!payload || payload === "[DONE]") return "";
   try {
     const event = JSON.parse(payload) as {
       type?: string;
-      delta?: { text?: string };
-      content_block?: { text?: string };
+      delta?: { type?: string; text?: string };
+      content_block?: { type?: string; text?: string };
     };
-    return event.delta?.text ?? event.content_block?.text ?? "";
+    // Only visible answer text; thinking_delta / thinking blocks are skipped.
+    if (event.type === "content_block_delta") {
+      return event.delta?.type === undefined || event.delta.type === "text_delta" ? event.delta?.text ?? "" : "";
+    }
+    if (event.type === "content_block_start") {
+      return event.content_block?.type === "text" ? event.content_block.text ?? "" : "";
+    }
+    return "";
   } catch {
     return "";
   }
@@ -210,6 +229,7 @@ export async function* streamZai(messages: ChatMessage[], options: CallOptions =
 
   const decoder = new TextDecoder();
   let buffer = "";
+  let yielded = false;
 
   for await (const chunk of response.body) {
     buffer += decoder.decode(chunk, { stream: true });
@@ -217,13 +237,24 @@ export async function* streamZai(messages: ChatMessage[], options: CallOptions =
     buffer = lines.pop() ?? "";
     for (const line of lines) {
       const text = parseStreamText(line);
-      if (text) yield text;
+      if (text) {
+        yielded = true;
+        yield text;
+      }
     }
   }
 
   buffer += decoder.decode();
   for (const line of buffer.split(/\r?\n/)) {
     const text = parseStreamText(line);
-    if (text) yield text;
+    if (text) {
+      yielded = true;
+      yield text;
+    }
+  }
+
+  if (!yielded) {
+    console.error(`Z.AI empty stream: model=${model}`);
+    throw new Error("Z.AI returned an empty response");
   }
 }

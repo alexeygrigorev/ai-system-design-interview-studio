@@ -44,10 +44,16 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
+          cache: npm
       - name: Confirm the configured model id with a real call
         env:
           ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
         run: bash scripts/probe-zai-model.sh
+      - run: npm ci
+      - name: Exercise the interviewer endpoints (brief, streamed turn, turn) with the deployed model
+        env:
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+        run: ZAI_MODEL="$(bash scripts/zai-model-id.sh)" npx tsx scripts/probe-interviewer.ts
 
   deploy:
     name: Deploy
