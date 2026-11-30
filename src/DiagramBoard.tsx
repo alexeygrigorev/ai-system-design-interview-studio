@@ -17,6 +17,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, Dispatch, ReactNode, SetStateAction } from "react";
 import { IndexIcon, QueueIcon } from "./diagramIcons";
 import { applyLabelEdit, CONNECTOR_LABEL_PLACEHOLDER, connectorLabelText, newConnectorShape } from "./diagramLabels";
+import {
+  deleteSelectedShapes,
+  isMultiSelectEvent,
+  isTextInputTarget,
+  mergeMarqueeSelection,
+  normalizeMarqueeRect,
+  selectShapesInMarquee,
+  toggleSelection
+} from "./diagramSelection";
 import type { DiagramShape, Point, PrimitiveKind, Tool } from "./types";
 
 interface DiagramBoardProps {
@@ -320,9 +329,9 @@ function refreshConnectedArrow(shape: DiagramShape, shapes: DiagramShape[]) {
   };
 }
 
-function refreshArrowsForMovedShape(shapes: DiagramShape[], movedShapeId: string) {
+function refreshArrowsForMovedShapes(shapes: DiagramShape[], movedShapeIds: Set<string>) {
   return shapes.map((shape) => (
-    shape.sourceId === movedShapeId || shape.targetId === movedShapeId
+    (shape.sourceId && movedShapeIds.has(shape.sourceId)) || (shape.targetId && movedShapeIds.has(shape.targetId))
       ? refreshConnectedArrow(shape, shapes)
       : shape
   ));
@@ -421,9 +430,10 @@ function findConnectorAt(shapes: DiagramShape[], point: Point) {
 export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoardProps) {
   const [tool, setTool] = useState<Tool>("select");
   const [componentKind, setComponentKind] = useState<PrimitiveKind>("service");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [dragStart, setDragStart] = useState<Point | null>(null);
   const [panStart, setPanStart] = useState<{ clientX: number; clientY: number; origin: Point } | null>(null);
+  const [marquee, setMarquee] = useState<{ start: Point; current: Point; additive: boolean; baseSelection: string[] } | null>(null);
   const [connectorDrag, setConnectorDrag] = useState<{ sourceId: string; sourceHandleId: string; start: Point; current: Point } | null>(null);
   const [reattachDrag, setReattachDrag] = useState<{ arrowId: string; endpoint: "source" | "target"; fixed: Point; current: Point } | null>(null);
   const [draggingComponentKind, setDraggingComponentKind] = useState<PrimitiveKind | null>(null);
@@ -440,10 +450,12 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
   const editorRef = useRef<HTMLInputElement | null>(null);
   const dragSnapshotRef = useRef<DiagramShape[] | null>(null);
   const didDragRef = useRef(false);
+  const pendingClickCollapseRef = useRef<string | null>(null);
   const skipNextEditCommitRef = useRef(false);
   const lastClickRef = useRef<{ shapeId: string; point: Point; time: number } | null>(null);
 
-  const selectedShape = shapes.find((shape) => shape.id === selectedId) ?? null;
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedShape = selectedIds.length === 1 ? (shapes.find((shape) => shape.id === selectedIds[0]) ?? null) : null;
   const editingShape = shapes.find((shape) => shape.id === editingId) ?? null;
   const canvasClass = useMemo(() => (
     [
@@ -505,7 +517,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
 
   function applyHistoricalShapes(nextShapes: DiagramShape[]) {
     setShapes(nextShapes);
-    if (selectedId && !nextShapes.some((shape) => shape.id === selectedId)) setSelectedId(null);
+    setSelectedIds((current) => current.filter((id) => nextShapes.some((shape) => shape.id === id)));
     if (connectorDrag && !nextShapes.some((shape) => shape.id === connectorDrag.sourceId)) setConnectorDrag(null);
     if (reattachDrag && !nextShapes.some((shape) => shape.id === reattachDrag.arrowId)) setReattachDrag(null);
     setContextMenu(null);
@@ -527,7 +539,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       indexKind: kind === "vector-index" ? "vector" : undefined
     };
     commitShapes((currentShapes) => [...currentShapes, next]);
-    setSelectedId(next.id);
+    setSelectedIds([next.id]);
     setTool("select");
     if (kind === "vector-index" && screenPoint) {
       setIndexChooser({ x: screenPoint.x, y: screenPoint.y, shapeId: next.id });
@@ -574,7 +586,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       })()
       : [next];
     commitShapes((currentShapes) => [...currentShapes, ...nextShapes]);
-    setSelectedId(next.id);
+    setSelectedIds([next.id]);
     setTool("select");
   }
 
@@ -591,7 +603,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       connectorColor
     );
     commitShapes((currentShapes) => [...currentShapes, next]);
-    setSelectedId(next.id);
+    setSelectedIds([next.id]);
     skipNextEditCommitRef.current = false;
     // The label box opens empty; typing labels the edge, leaving it empty keeps it unlabeled.
     setEditingId(next.id);
@@ -601,7 +613,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
   }
 
   function openEditor(shape: DiagramShape) {
-    setSelectedId(shape.id);
+    setSelectedIds([shape.id]);
     setContextMenu(null);
     skipNextEditCommitRef.current = false;
     setEditingId(shape.id);
@@ -642,16 +654,51 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       return;
     }
 
-    const draggableHit = hit && hit.type !== "arrow";
-    setSelectedId(hit?.id ?? connectorHit?.id ?? null);
-    setDragStart(draggableHit ? point : null);
-    if (draggableHit) {
-      dragSnapshotRef.current = shapes;
-      didDragRef.current = false;
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } else if (!connectorHit && tool === "select") {
+    if (tool === "select" && (event.button === 1 || (event.altKey && !hit && !connectorHit))) {
       setPanStart({ clientX: event.clientX, clientY: event.clientY, origin: pan });
       didDragRef.current = false;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
+
+    const targetHit = hit ?? connectorHit;
+    const additive = isMultiSelectEvent(event);
+
+    if (targetHit) {
+      let nextSelectedIds: string[];
+      if (additive) {
+        nextSelectedIds = toggleSelection(selectedIds, targetHit.id, true);
+        setSelectedIds(nextSelectedIds);
+        pendingClickCollapseRef.current = null;
+      } else if (selectedIds.includes(targetHit.id)) {
+        nextSelectedIds = selectedIds;
+        pendingClickCollapseRef.current = selectedIds.length > 1 ? targetHit.id : null;
+      } else {
+        nextSelectedIds = [targetHit.id];
+        setSelectedIds(nextSelectedIds);
+        pendingClickCollapseRef.current = null;
+      }
+
+      const draggableHit = targetHit.type !== "arrow" && nextSelectedIds.includes(targetHit.id);
+      setDragStart(draggableHit ? point : null);
+      if (draggableHit) {
+        dragSnapshotRef.current = shapes;
+        didDragRef.current = false;
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }
+      return;
+    }
+
+    if (tool === "select") {
+      pendingClickCollapseRef.current = null;
+      if (!additive) setSelectedIds([]);
+      setDragStart(null);
+      setMarquee({
+        start: point,
+        current: point,
+        additive,
+        baseSelection: additive ? selectedIds : []
+      });
       event.currentTarget.setPointerCapture(event.pointerId);
     }
   }
@@ -675,17 +722,29 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       setConnectorDrag({ ...connectorDrag, current: toCanvasPoint(event) });
       return;
     }
-    if (tool !== "select" || !selectedId || !dragStart) return;
+    if (marquee) {
+      const point = toCanvasPoint(event);
+      setMarquee((current) => (current ? { ...current, current: point } : null));
+      const rect = normalizeMarqueeRect(marquee.start, point);
+      if (rect.width >= 4 || rect.height >= 4) {
+        const hits = selectShapesInMarquee(shapes, rect, visualShapeBounds, connectorEndpoints);
+        setSelectedIds(mergeMarqueeSelection(marquee.baseSelection, hits, marquee.additive));
+      }
+      return;
+    }
+    if (tool !== "select" || selectedIds.length === 0 || !dragStart) return;
     const point = toCanvasPoint(event);
     const dx = point.x - dragStart.x;
     const dy = point.y - dragStart.y;
     if (dx !== 0 || dy !== 0) didDragRef.current = true;
+    const movedIds = new Set(
+      selectedIds.filter((id) => shapes.find((shape) => shape.id === id)?.type !== "arrow")
+    );
     setShapes((currentShapes) => {
-      const movedShapes = currentShapes.map((shape) => {
-        if (shape.id !== selectedId) return shape;
-        return { ...shape, x: shape.x + dx, y: shape.y + dy };
-      });
-      return refreshArrowsForMovedShape(movedShapes, selectedId);
+      const movedShapes = currentShapes.map((shape) => (
+        movedIds.has(shape.id) ? { ...shape, x: shape.x + dx, y: shape.y + dy } : shape
+      ));
+      return refreshArrowsForMovedShapes(movedShapes, movedIds);
     });
     setDragStart(point);
   }
@@ -724,6 +783,21 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       setConnectorDrag(null);
       return;
     }
+    if (marquee) {
+      const rect = normalizeMarqueeRect(marquee.start, marquee.current);
+      if (rect.width >= 4 || rect.height >= 4) {
+        const hits = selectShapesInMarquee(shapes, rect, visualShapeBounds, connectorEndpoints);
+        setSelectedIds(mergeMarqueeSelection(marquee.baseSelection, hits, marquee.additive));
+      } else if (!marquee.additive) {
+        setSelectedIds([]);
+      }
+      setMarquee(null);
+      return;
+    }
+    if (!didDragRef.current && pendingClickCollapseRef.current) {
+      setSelectedIds([pendingClickCollapseRef.current]);
+    }
+    pendingClickCollapseRef.current = null;
     if (didDragRef.current && dragSnapshotRef.current) {
       rememberHistory(dragSnapshotRef.current);
     }
@@ -737,6 +811,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     setTool(nextTool);
     setConnectorDrag(null);
     setPanStart(null);
+    setMarquee(null);
     setContextMenu(null);
   }
 
@@ -771,17 +846,9 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
   }
 
   function deleteSelected() {
-    if (!selectedId) return;
-    const selected = shapes.find((shape) => shape.id === selectedId);
-    if (selected?.connectorKind === "note-link") {
-      setSelectedId(null);
-      setContextMenu(null);
-      return;
-    }
-    commitShapes((currentShapes) => currentShapes.filter((shape) => (
-      shape.id !== selectedId && shape.sourceId !== selectedId && shape.targetId !== selectedId
-    )));
-    setSelectedId(null);
+    if (selectedIds.length === 0) return;
+    commitShapes((currentShapes) => deleteSelectedShapes(currentShapes, selectedIds));
+    setSelectedIds([]);
     setContextMenu(null);
   }
 
@@ -806,7 +873,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       return;
     }
     commitShapes(() => []);
-    setSelectedId(null);
+    setSelectedIds([]);
     setConnectorDrag(null);
     setReattachDrag(null);
     setContextMenu(null);
@@ -849,11 +916,17 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     const hit = findShapeAt(shapes, point) ?? findLabelAt(shapes, point);
     const connectorHit = hit ? undefined : findConnectorAt(shapes, point);
     if (!hit) {
-      setSelectedId(connectorHit?.id ?? null);
+      if (connectorHit && !selectedIds.includes(connectorHit.id)) {
+        setSelectedIds([connectorHit.id]);
+      } else if (!connectorHit) {
+        setSelectedIds([]);
+      }
       setContextMenu({ x: event.clientX, y: event.clientY, point, shapeId: connectorHit?.id });
       return;
     }
-    setSelectedId(hit.id);
+    if (!selectedIds.includes(hit.id)) {
+      setSelectedIds([hit.id]);
+    }
     setContextMenu({ x: event.clientX, y: event.clientY, point, shapeId: hit.id });
     setIndexChooser(null);
   }
@@ -871,7 +944,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     event.stopPropagation();
     const source = shapes.find((shape) => shape.id === sourceId);
     if (!isConnectableShape(source)) return;
-    setSelectedId(sourceId);
+    setSelectedIds([sourceId]);
     setConnectorDrag({ sourceId, sourceHandleId: start.id, start, current: start });
     event.currentTarget.setPointerCapture(event.pointerId);
   }
@@ -879,7 +952,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
   function startReattachDrag(event: React.PointerEvent<SVGCircleElement>, arrow: DiagramShape, endpoint: "source" | "target") {
     event.stopPropagation();
     const endpoints = connectorEndpoints(arrow, shapes);
-    setSelectedId(arrow.id);
+    setSelectedIds([arrow.id]);
     setReattachDrag({
       arrowId: arrow.id,
       endpoint,
@@ -927,20 +1000,19 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
           indexKind: primitive === "vector-index" ? shape.indexKind ?? "vector" : undefined
         };
       });
-      return refreshArrowsForMovedShape(changedShapes, shapeId);
+      return refreshArrowsForMovedShapes(changedShapes, new Set([shapeId]));
     });
-    setSelectedId(shapeId);
+    setSelectedIds([shapeId]);
     setContextMenu(null);
     setIndexChooser(null);
   }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      const target = event.target;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) {
+      if (editingId !== null || isTextInputTarget(event.target)) {
         return;
       }
-      if ((event.key === "Delete" || event.key === "Backspace") && selectedId) {
+      if ((event.key === "Delete" || event.key === "Backspace") && selectedIds.length > 0) {
         event.preventDefault();
         deleteSelected();
       }
@@ -968,7 +1040,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [redoStack, selectedId, shapes, undoStack]);
+  }, [editingId, redoStack, selectedIds, shapes, undoStack]);
 
   useEffect(() => {
     if (!editingId) return;
@@ -999,6 +1071,26 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       window.removeEventListener("resize", updateViewBox);
     };
   }, []);
+
+  function renderSelectionOutline(shape: DiagramShape) {
+    const bounds = visualShapeBounds(shape);
+    const pad = 6;
+    return (
+      <rect
+        className="selection-highlight"
+        x={bounds.x - pad}
+        y={bounds.y - pad}
+        width={bounds.width + pad * 2}
+        height={bounds.height + pad * 2}
+        rx="8"
+        fill="none"
+        stroke="var(--active-border)"
+        strokeWidth="2"
+        strokeDasharray="5 3"
+        pointerEvents="none"
+      />
+    );
+  }
 
   function renderNodeLabel(shape: DiagramShape) {
     if (!shape.label) return null;
@@ -1125,7 +1217,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
           />
         )}
         {shapes.map((shape) => {
-          const selected = shape.id === selectedId;
+          const selected = selectedIdSet.has(shape.id);
           const showLabel = shape.id !== editingId;
           const label = centerOf(shape);
           const strokeWidth = selected ? "3" : "2";
@@ -1140,7 +1232,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               const ellipseRy = 10;
               const ellipseRx = visualWidth / 2;
               return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+                <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                  {selected && renderSelectionOutline(shape)}
                   <path
                     d={`M ${visualX} ${topY} L ${visualX} ${bottomY} M ${visualX + visualWidth} ${topY} L ${visualX + visualWidth} ${bottomY}`}
                     fill="var(--diagram-node-bg)"
@@ -1164,7 +1257,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               const rightStart = tubeX + tubeWidth - endWidth / 2;
               const cy = tubeY + tubeHeight / 2;
               return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+                <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                  {selected && renderSelectionOutline(shape)}
                   <path
                     d={`M ${leftCx} ${tubeY} H ${rightStart} C ${tubeX + tubeWidth + endWidth / 4} ${tubeY}, ${tubeX + tubeWidth + endWidth / 4} ${tubeY + tubeHeight}, ${rightStart} ${tubeY + tubeHeight} H ${leftCx} C ${tubeX} ${tubeY + tubeHeight}, ${tubeX} ${tubeY}, ${leftCx} ${tubeY} Z`}
                     fill="var(--diagram-node-bg)"
@@ -1187,7 +1281,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               const ellipseRy = 10;
               const ellipseRx = visualWidth / 2;
               return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+                <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                  {selected && renderSelectionOutline(shape)}
                   <path
                     d={`M ${visualX} ${topY} L ${visualX} ${bottomY} M ${visualX + visualWidth} ${topY} L ${visualX + visualWidth} ${bottomY}`}
                     fill="var(--diagram-node-bg)"
@@ -1219,7 +1314,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               // Glyph centred above the label, both inside the box: nothing overlaps or strikes the text.
               const glyphY = shape.y + Math.max(6, (shape.height - 48) / 2);
               return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+                <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                  {selected && renderSelectionOutline(shape)}
                   <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
                   <Glyph x={label.x - boxGlyphSize / 2} y={glyphY} size={boxGlyphSize} color={componentColor} strokeWidth={1.75} aria-hidden="true" />
                   {showLabel && renderNodeLabel(shape)}
@@ -1228,7 +1324,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
             }
 
             return (
-              <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+              <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                {selected && renderSelectionOutline(shape)}
                 <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
                 {showLabel && renderNodeLabel(shape)}
               </g>
@@ -1237,7 +1334,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
           if (shape.type === "ellipse") {
             if (shape.primitive === "user") {
               return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+                <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                  {selected && renderSelectionOutline(shape)}
                   <circle cx={label.x} cy={shape.y + 24} r="12" fill="var(--diagram-node-accent)" stroke={componentColor} strokeWidth="2" />
                   <path d={`M ${label.x - 24} ${shape.y + 59} C ${label.x - 16} ${shape.y + 42}, ${label.x + 16} ${shape.y + 42}, ${label.x + 24} ${shape.y + 59}`} fill="none" stroke={componentColor} strokeLinecap="round" strokeWidth="2.5" />
                   {showLabel && renderNodeLabel(shape)}
@@ -1245,7 +1343,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               );
             }
             return (
-              <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+              <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                {selected && renderSelectionOutline(shape)}
                 <ellipse cx={label.x} cy={label.y} rx={Math.abs(shape.width / 2)} ry={Math.abs(shape.height / 2)} fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
                 {shape.primitive === "human-review" && (
                   <>
@@ -1260,7 +1359,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
           }
           if (shape.type === "note") {
             return (
-              <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+              <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
+                {selected && renderSelectionOutline(shape)}
                 <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--note-bg)" stroke={noteColor} strokeWidth={strokeWidth} />
                 <text x={shape.x + 14} y={shape.y + 30} fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}>
                   {showLabel && shape.label && <title>{shape.label}</title>}
@@ -1279,24 +1379,39 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
             };
             const connectorLabel = connectorLabelText(shape.label);
             const labelText = connectorLabel ? displayLabel(connectorLabel) : "";
+            const arrowStroke = selected ? "var(--active-border)" : (isNoteLink ? noteColor : connectorColor);
             return (
-              <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
+              <g key={shape.id} data-shape-id={shape.id} data-selected={selected ? "true" : undefined} onDoubleClick={(event) => startEditing(event, shape)}>
                 <defs>
                   <marker id={markerId} markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
-                    <path d="M 0 0 L 8 3 L 0 6 z" fill={connectorColor} />
+                    <path d="M 0 0 L 8 3 L 0 6 z" fill={arrowStroke} />
                   </marker>
                 </defs>
                 <line className="connector-hitline" x1={endpoints.start.x} y1={endpoints.start.y} x2={endpoints.end.x} y2={endpoints.end.y} stroke="transparent" strokeWidth="18" />
+                {selected && (
+                  <line
+                    className="selection-highlight"
+                    x1={endpoints.start.x}
+                    y1={endpoints.start.y}
+                    x2={endpoints.end.x}
+                    y2={endpoints.end.y}
+                    stroke="var(--active-border)"
+                    strokeLinecap="round"
+                    strokeOpacity="0.35"
+                    strokeWidth="8"
+                    pointerEvents="none"
+                  />
+                )}
                 <line
                   x1={endpoints.start.x}
                   y1={endpoints.start.y}
                   x2={endpoints.end.x}
                   y2={endpoints.end.y}
-                  stroke={isNoteLink ? noteColor : connectorColor}
+                  stroke={arrowStroke}
                   strokeDasharray={isNoteLink ? "5 6" : undefined}
                   strokeLinecap="round"
-                  strokeOpacity={isNoteLink ? "0.72" : undefined}
-                  strokeWidth={isNoteLink ? "1.6" : "2"}
+                  strokeOpacity={isNoteLink && !selected ? "0.72" : undefined}
+                  strokeWidth={selected ? "3" : (isNoteLink ? "1.6" : "2")}
                   markerEnd={isNoteLink ? undefined : `url(#${markerId})`}
                 />
                 {!isNoteLink && showLabel && connectorLabel && (
@@ -1310,6 +1425,25 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
           }
           return null;
         })}
+        {marquee && (() => {
+          const rect = normalizeMarqueeRect(marquee.start, marquee.current);
+          if (rect.width < 2 && rect.height < 2) return null;
+          return (
+            <rect
+              className="marquee-selection-rect"
+              x={rect.x}
+              y={rect.y}
+              width={rect.width}
+              height={rect.height}
+              fill="var(--active-bg)"
+              fillOpacity="0.35"
+              stroke="var(--active-border)"
+              strokeWidth="1.5"
+              strokeDasharray="5 3"
+              pointerEvents="none"
+            />
+          );
+        })()}
         {isConnectableShape(selectedShape) && connectionHandles(selectedShape).map((handle) => (
           <circle
             key={`${selectedShape.id}-${handle.id}`}
@@ -1418,7 +1552,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
             </>
           )}
           {contextMenu.shapeId && (
-            <button className="danger" onClick={deleteSelected} disabled={selectedId !== contextMenu.shapeId} type="button">
+            <button className="danger" onClick={deleteSelected} disabled={!selectedIds.includes(contextMenu.shapeId)} type="button">
               <Trash2 size={16} />
               Delete
             </button>

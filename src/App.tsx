@@ -1,6 +1,7 @@
 import { Download, FileText, Lightbulb, ListRestart, Loader2, MessagesSquare, Moon, MoreVertical, Play, Redo2, RotateCcw, Send, Sun, Trash2, Undo2, User } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getHealth, requestInterviewBrief, requestInterviewTurnStream, type HealthStatus } from "./api";
+import { resolveChatKeyAction } from "./chatInput";
 import { DiagramBoard } from "./DiagramBoard";
 import { connectorLabelText, withoutPlaceholderConnectorLabels } from "./diagramLabels";
 import { interviewProblems } from "./questionBank";
@@ -865,8 +866,12 @@ function App() {
             placeholder="Answer the current question..."
             rows={5}
             onKeyDown={(event) => {
-              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              const action = resolveChatKeyAction(event, answer);
+              if (action === "send") {
+                event.preventDefault();
                 void sendAnswer();
+              } else if (action === "prevent-empty") {
+                event.preventDefault();
               }
             }}
           />
