@@ -1,4 +1,5 @@
 import type { CandidateLevel, ChatMessage, DiagramShape, InterviewBrief, SessionConfig } from "./types";
+import { interviewerCanvasSummary } from "./diagramLabels";
 
 export interface HealthStatus {
   ok: boolean;
@@ -42,7 +43,7 @@ export async function requestInterviewTurnStream(
     body: JSON.stringify({
       session,
       messages,
-      canvasSummary
+      canvasSummary: interviewerCanvasSummary(canvasSummary)
     })
   });
 
@@ -89,6 +90,6 @@ export function requestAssessment(
   return postJson<{ assessment: string }>("/api/interview/assess", {
     session,
     messages,
-    canvasSummary
+    canvasSummary: interviewerCanvasSummary(canvasSummary)
   });
 }

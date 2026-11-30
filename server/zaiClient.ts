@@ -20,7 +20,7 @@ interface AnthropicResponse {
 }
 
 const DEFAULT_BASE_URL = "https://api.z.ai/api/anthropic";
-const DEFAULT_MODEL = "glm-5.2";
+const DEFAULT_MODEL = "glm-5.3-flash";
 const ANTHROPIC_VERSION = "2023-06-01";
 
 function buildMessagesUrl(baseUrl: string) {

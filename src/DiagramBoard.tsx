@@ -1,13 +1,11 @@
 import {
-  Box,
   Cpu,
   Database,
-  Layers3,
   ListRestart,
   Minus,
   MousePointer2,
   Plus,
-  Search,
+  RectangleHorizontal,
   Server,
   StickyNote,
   Trash2,
@@ -16,7 +14,9 @@ import {
   Wrench
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { ComponentType, Dispatch, ReactNode, SetStateAction } from "react";
+import { IndexIcon, QueueIcon } from "./diagramIcons";
+import { applyLabelEdit, CONNECTOR_LABEL_PLACEHOLDER, connectorLabelText, newConnectorShape } from "./diagramLabels";
 import type { DiagramShape, Point, PrimitiveKind, Tool } from "./types";
 
 interface DiagramBoardProps {
@@ -32,6 +32,8 @@ interface DiagramBoardProps {
 }
 
 type ConnectionHandle = { id: string; x: number; y: number };
+type HandleSide = "top" | "right" | "bottom" | "left";
+type LabelPlacement = Point & { anchor: "middle" | "start" | "end" };
 
 const componentColor = "var(--diagram-component)";
 const noteColor = "var(--diagram-note)";
@@ -42,17 +44,33 @@ const shapeLabelWeight = 500;
 const minZoom = 0.5;
 const maxZoom = 2;
 
-const componentKinds: Array<{ kind: PrimitiveKind; label: string; icon: typeof Server }> = [
-  { kind: "generic", label: "Component", icon: Box },
+type PrimitiveIcon = ComponentType<{ size?: number | string }>;
+
+// Every toolbar icon mirrors the node it creates on the canvas.
+const componentKinds: Array<{ kind: PrimitiveKind; label: string; icon: PrimitiveIcon }> = [
+  { kind: "generic", label: "Component", icon: RectangleHorizontal },
   { kind: "user", label: "User", icon: UserRound },
   { kind: "service", label: "Service", icon: Server },
   { kind: "datastore", label: "Datastore", icon: Database },
-  { kind: "queue", label: "Queue", icon: Layers3 },
-  { kind: "vector-index", label: "Index", icon: Search },
+  { kind: "queue", label: "Queue", icon: QueueIcon },
+  { kind: "vector-index", label: "Index", icon: IndexIcon },
   { kind: "model", label: "Model", icon: Cpu },
   { kind: "tool", label: "Tool", icon: Wrench },
   { kind: "human-review", label: "Human review", icon: UserCheck }
 ];
+
+// Box nodes drawn as "glyph above label"; the glyph is the same lucide icon as the toolbar button.
+const boxGlyphs: Partial<Record<PrimitiveKind, typeof Server>> = {
+  model: Cpu,
+  service: Server,
+  tool: Wrench
+};
+const boxGlyphSize = 24;
+
+// Shapes whose label sits outside the drawn shape, where a connector attached on
+// the label's side would run through it. Their label moves to a free side.
+const outsideLabelPrimitives = new Set<PrimitiveKind>(["datastore", "vector-index", "queue", "user"]);
+const labelSidePreference: HandleSide[] = ["bottom", "top", "right", "left"];
 
 function shapeBounds(shape: DiagramShape) {
   if (shape.type === "arrow") {
@@ -121,15 +139,28 @@ function displayLabel(label: string) {
   return label.length > 24 ? `${label.slice(0, 21)}...` : label;
 }
 
+function labelTextWidth(label: string) {
+  return Math.max(36, displayLabel(label).length * shapeLabelSize * 0.58);
+}
+
 function labelBounds(shape: DiagramShape, shapes: DiagramShape[]) {
   if (!shape.label) return null;
   const position = labelPosition(shape, shapes);
-  const textWidth = Math.max(36, displayLabel(shape.label).length * shapeLabelSize * 0.58);
+  const textWidth = labelTextWidth(shape.label);
   const height = shapeLabelSize + 10;
 
-  if (shape.type === "note") {
+  if (position.anchor === "start") {
     return {
       x: position.x - 6,
+      y: position.y - shapeLabelSize - 4,
+      width: textWidth + 12,
+      height
+    };
+  }
+
+  if (position.anchor === "end") {
+    return {
+      x: position.x - textWidth - 6,
       y: position.y - shapeLabelSize - 4,
       width: textWidth + 12,
       height
@@ -173,7 +204,7 @@ function defaultSize(kind: PrimitiveKind) {
   if (kind === "human-review") return { width: 150, height: 90, type: "ellipse" as const };
   if (kind === "datastore" || kind === "vector-index") return { width: 106, height: 122, type: "rect" as const };
   if (kind === "queue") return { width: 184, height: 64, type: "rect" as const };
-  if (kind === "model") return { width: 176, height: 68, type: "rect" as const };
+  if (kind === "model" || kind === "service" || kind === "tool") return { width: 176, height: 72, type: "rect" as const };
   return { width: 176, height: 64, type: "rect" as const };
 }
 
@@ -297,57 +328,83 @@ function refreshArrowsForMovedShape(shapes: DiagramShape[], movedShapeId: string
   ));
 }
 
-function labelPosition(shape: DiagramShape, shapes: DiagramShape[]): Point {
+function attachedHandleSides(shape: DiagramShape, shapes: DiagramShape[]) {
+  const sides = new Set<string>();
+  for (const connector of shapes) {
+    if (connector.type !== "arrow") continue;
+    if (connector.sourceId !== shape.id && connector.targetId !== shape.id) continue;
+    const source = shapes.find((candidate) => candidate.id === connector.sourceId);
+    const target = shapes.find((candidate) => candidate.id === connector.targetId);
+    if (!source || !target) continue;
+    const inferred = inferConnectionHandles(source, target);
+    if (connector.sourceId === shape.id) {
+      sides.add(connectionHandleById(source, connector.sourceHandleId)?.id ?? inferred.source.id);
+    }
+    if (connector.targetId === shape.id) {
+      sides.add(connectionHandleById(target, connector.targetHandleId)?.id ?? inferred.target.id);
+    }
+  }
+  return sides;
+}
+
+/** Side of an outside-labelled shape where its label goes: the first side with no connector attached. */
+export function nodeLabelSide(shape: DiagramShape, shapes: DiagramShape[]): HandleSide {
+  if (!shape.primitive || !outsideLabelPrimitives.has(shape.primitive)) return "bottom";
+  const used = attachedHandleSides(shape, shapes);
+  return labelSidePreference.find((side) => !used.has(side)) ?? "bottom";
+}
+
+function labelPosition(shape: DiagramShape, shapes: DiagramShape[]): LabelPlacement {
   const label = centerOf(shape);
 
   if (shape.type === "arrow") {
     const endpoints = connectorEndpoints(shape, shapes);
     return {
       x: (endpoints.start.x + endpoints.end.x) / 2,
-      y: (endpoints.start.y + endpoints.end.y) / 2 + 4
+      y: (endpoints.start.y + endpoints.end.y) / 2 + 4,
+      anchor: "middle"
     };
   }
 
-  if (shape.primitive === "datastore" || shape.primitive === "vector-index") {
-    return { x: label.x, y: label.y - 56.5 + 101 + 18 };
+  if (shape.primitive && outsideLabelPrimitives.has(shape.primitive)) {
+    const visual = visualShapeBounds(shape);
+    const side = nodeLabelSide(shape, shapes);
+    if (side === "top") {
+      // The vector-index badge sticks out above the cylinder; keep the label clear of it.
+      const gap = shape.primitive === "vector-index" ? 26 : 10;
+      return { x: label.x, y: visual.y - gap, anchor: "middle" };
+    }
+    if (side === "right") {
+      return { x: visual.x + visual.width + 10, y: visual.y + visual.height / 2 + 5, anchor: "start" };
+    }
+    if (side === "left") {
+      return { x: visual.x - 10, y: visual.y + visual.height / 2 + 5, anchor: "end" };
+    }
+    return { x: label.x, y: visual.y + visual.height + (shape.primitive === "user" ? 14 : 18), anchor: "middle" };
   }
 
-  if (shape.primitive === "queue") {
-    const bounds = visualShapeBounds(shape);
-    return { x: label.x, y: bounds.y + bounds.height + 18 };
-  }
-
-  if (shape.primitive === "model") {
-    return { x: label.x, y: label.y + 11 };
-  }
-
-  if (shape.primitive === "service") {
-    return { x: label.x, y: shape.y + shape.height - 14 };
-  }
-
-  if (shape.primitive === "tool") {
-    return { x: label.x, y: shape.y + shape.height - 9 };
-  }
-
-  if (shape.primitive === "user") {
-    return { x: label.x, y: shape.y + shape.height - 8 };
+  if (shape.primitive && boxGlyphs[shape.primitive]) {
+    return { x: label.x, y: shape.y + shape.height - 14, anchor: "middle" };
   }
 
   if (shape.type === "ellipse") {
-    return { x: label.x, y: shape.y + shape.height - 15 };
+    return { x: label.x, y: shape.y + shape.height - 15, anchor: "middle" };
   }
 
   if (shape.type === "note") {
-    return { x: shape.x + 14, y: shape.y + 30 };
+    return { x: shape.x + 14, y: shape.y + 30, anchor: "start" };
   }
 
-  return { x: label.x, y: label.y + 6 };
+  return { x: label.x, y: label.y + 6, anchor: "middle" };
 }
 
 function editorAnchorPosition(shape: DiagramShape, shapes: DiagramShape[]): Point {
   const position = labelPosition(shape, shapes);
   if (shape.type === "arrow") return position;
-  return { x: position.x, y: position.y - shapeLabelSize * 0.35 };
+  const y = position.y - shapeLabelSize * 0.35;
+  if (shape.type === "note" || position.anchor === "middle") return { x: position.x, y };
+  const halfWidth = labelTextWidth(shape.label ?? "") / 2;
+  return { x: position.anchor === "start" ? position.x + halfWidth : position.x - halfWidth, y };
 }
 
 function findConnectorAt(shapes: DiagramShape[], point: Point) {
@@ -527,25 +584,18 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     if (!isConnectableShape(source) || !isConnectableShape(target)) return;
     const sourceHandle = connectionHandleById(source, sourceHandleId) ?? nearestConnectionHandle(source, centerOf(target));
     const targetHandle = nearestConnectionHandle(target, targetPoint);
-    const next: DiagramShape = {
-      id: crypto.randomUUID(),
-      type: "arrow",
-      x: sourceHandle.x,
-      y: sourceHandle.y,
-      width: targetHandle.x - sourceHandle.x,
-      height: targetHandle.y - sourceHandle.y,
-      color: connectorColor,
-      sourceId: source.id,
-      targetId: target.id,
-      sourceHandleId: sourceHandle.id,
-      targetHandleId: targetHandle.id,
-      label: "Connection"
-    };
+    const next = newConnectorShape(
+      crypto.randomUUID(),
+      { shapeId: source.id, handle: sourceHandle },
+      { shapeId: target.id, handle: targetHandle },
+      connectorColor
+    );
     commitShapes((currentShapes) => [...currentShapes, next]);
     setSelectedId(next.id);
     skipNextEditCommitRef.current = false;
+    // The label box opens empty; typing labels the edge, leaving it empty keeps it unlabeled.
     setEditingId(next.id);
-    setEditingLabel("Connection");
+    setEditingLabel("");
     setConnectorDrag(null);
     setTool("select");
   }
@@ -775,10 +825,13 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
       return;
     }
     if (!editingId) return;
-    const nextLabel = editingLabel.trim();
-    commitShapes((currentShapes) => currentShapes.map((shape) => (
-      shape.id === editingId ? { ...shape, label: nextLabel || undefined } : shape
-    )));
+    const shapeId = editingId;
+    commitShapes((currentShapes) => {
+      const current = currentShapes.find((shape) => shape.id === shapeId);
+      // Leaving a new edge's empty box untouched is not an edit worth an undo step.
+      if (current && (current.label ?? "") === editingLabel.trim()) return currentShapes;
+      return applyLabelEdit(currentShapes, shapeId, editingLabel);
+    });
     skipNextEditCommitRef.current = true;
     setEditingId(null);
     setEditingLabel("");
@@ -947,9 +1000,31 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
     };
   }, []);
 
+  function renderNodeLabel(shape: DiagramShape) {
+    if (!shape.label) return null;
+    const placement = labelPosition(shape, shapes);
+    const outside = Boolean(shape.primitive && outsideLabelPrimitives.has(shape.primitive));
+    return (
+      <text
+        x={placement.x}
+        y={placement.y}
+        textAnchor={placement.anchor}
+        fill="var(--text-strong)"
+        fontSize={shapeLabelSize}
+        fontWeight={shapeLabelWeight}
+        // Outside labels get a background halo so a crossing connector can never strike through them.
+        {...(outside ? { paintOrder: "stroke", stroke: "var(--canvas-bg)", strokeLinejoin: "round" as const, strokeWidth: 6 } : {})}
+      >
+        <title>{shape.label}</title>
+        {displayLabel(shape.label)}
+      </text>
+    );
+  }
+
   const editorPosition = editingShape ? toViewportPoint(editorAnchorPosition(editingShape, shapes)) : null;
   const editorFontSize = editingShape ? toViewportFontSize() : shapeLabelSize;
-  const editorWidth = Math.min(280, Math.max(44, editingLabel.length * editorFontSize * 0.62 + 18));
+  const editorTextLength = editingLabel.length || (editingShape?.type === "arrow" ? CONNECTOR_LABEL_PLACEHOLDER.length : 0);
+  const editorWidth = Math.min(280, Math.max(44, editorTextLength * editorFontSize * 0.62 + 18));
   const contextShape = contextMenu?.shapeId ? shapes.find((shape) => shape.id === contextMenu.shapeId) : null;
 
   return (
@@ -971,6 +1046,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               onDragEnd={finishComponentToolbarDrag}
               onDragStart={(event) => startComponentToolbarDrag(event, kind)}
               title={label}
+              aria-label={`Add ${label}`}
               type="button"
             >
               <Icon size={15} />
@@ -1054,7 +1130,6 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
           const label = centerOf(shape);
           const strokeWidth = selected ? "3" : "2";
           if (shape.type === "rect") {
-            const labelText = shape.label ? displayLabel(shape.label) : "";
             if (shape.primitive === "datastore") {
               const visualWidth = 67;
               const visualHeight = 101;
@@ -1074,7 +1149,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                   />
                   <ellipse cx={label.x} cy={topY} rx={ellipseRx} ry={ellipseRy} fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
                   <path d={`M ${visualX} ${bottomY} A ${ellipseRx} ${ellipseRy} 0 0 0 ${visualX + visualWidth} ${bottomY}`} fill="none" stroke={componentColor} strokeWidth={strokeWidth} />
-                  {showLabel && shape.label && <text x={label.x} y={visualY + visualHeight + 18} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                  {showLabel && renderNodeLabel(shape)}
                 </g>
               );
             }
@@ -1097,7 +1172,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                     strokeWidth={strokeWidth}
                   />
                   <ellipse cx={leftCx} cy={cy} rx={endWidth / 2} ry={tubeHeight / 2} fill="var(--diagram-node-accent)" stroke={componentColor} strokeWidth={strokeWidth} />
-                  {showLabel && shape.label && <text x={label.x} y={tubeY + tubeHeight + 18} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                  {showLabel && renderNodeLabel(shape)}
                 </g>
               );
             }
@@ -1134,43 +1209,20 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                       <path d={`M ${visualX + visualWidth - 15} ${topY - 14} L ${visualX + visualWidth - 8} ${topY - 12} L ${visualX + visualWidth - 12} ${topY - 2}`} fill="none" stroke={componentColor} strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" />
                     </>
                   )}
-                  {showLabel && shape.label && <text x={label.x} y={visualY + visualHeight + 18} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                  {showLabel && renderNodeLabel(shape)}
                 </g>
               );
             }
 
-            if (shape.primitive === "model") {
+            const Glyph = shape.primitive ? boxGlyphs[shape.primitive] : undefined;
+            if (Glyph) {
+              // Glyph centred above the label, both inside the box: nothing overlaps or strikes the text.
+              const glyphY = shape.y + Math.max(6, (shape.height - 48) / 2);
               return (
                 <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
                   <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
-                  <rect x={shape.x + 14} y={shape.y + 12} width="64" height="24" rx="4" fill="var(--diagram-node-accent)" stroke={componentColor} strokeWidth="1.5" />
-                  <text x={shape.x + 46} y={shape.y + 29} textAnchor="middle" fill="var(--diagram-component-strong)" fontSize="10" fontWeight="600">MODEL</text>
-                  <path d={`M ${shape.x + shape.width - 48} ${shape.y + 20} h 24 m -12 -12 v 24`} stroke={componentColor} strokeLinecap="round" strokeWidth="2" />
-                  {showLabel && shape.label && <text x={label.x} y={label.y + 11} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
-                </g>
-              );
-            }
-
-            if (shape.primitive === "service") {
-              return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
-                  <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
-                  <rect x={shape.x + 16} y={shape.y + 17} width="36" height="30" rx="4" fill="var(--diagram-node-accent)" stroke={componentColor} strokeWidth="1.5" />
-                  <line x1={shape.x + 62} y1={shape.y + 25} x2={shape.x + shape.width - 22} y2={shape.y + 25} stroke={componentColor} strokeLinecap="round" strokeWidth="2.5" />
-                  <line x1={shape.x + 62} y1={shape.y + 41} x2={shape.x + shape.width - 54} y2={shape.y + 41} stroke={componentColor} strokeLinecap="round" strokeWidth="2.5" />
-                  {showLabel && shape.label && <text x={label.x} y={shape.y + shape.height - 14} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
-                </g>
-              );
-            }
-
-            if (shape.primitive === "tool") {
-              return (
-                <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
-                  <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
-                  <rect x={shape.x + 18} y={shape.y + 12} width="38" height="28" rx="5" fill="var(--diagram-node-accent)" stroke={componentColor} strokeWidth="1.5" />
-                  <path d={`M ${shape.x + 66} ${shape.y + 16} H ${shape.x + 84} M ${shape.x + 66} ${shape.y + 26} H ${shape.x + 92} M ${shape.x + 66} ${shape.y + 36} H ${shape.x + 80}`} stroke={componentColor} strokeLinecap="round" strokeWidth="2" />
-                  <path d={`M ${shape.x + 30} ${shape.y + 22} L ${shape.x + 25} ${shape.y + 26} L ${shape.x + 30} ${shape.y + 30} M ${shape.x + 44} ${shape.y + 22} L ${shape.x + 49} ${shape.y + 26} L ${shape.x + 44} ${shape.y + 30}`} fill="none" stroke={componentColor} strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" />
-                  {showLabel && shape.label && <text x={label.x} y={shape.y + shape.height - 9} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                  <Glyph x={label.x - boxGlyphSize / 2} y={glyphY} size={boxGlyphSize} color={componentColor} strokeWidth={1.75} aria-hidden="true" />
+                  {showLabel && renderNodeLabel(shape)}
                 </g>
               );
             }
@@ -1178,18 +1230,17 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
             return (
               <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
                 <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--diagram-node-bg)" stroke={componentColor} strokeWidth={strokeWidth} />
-                {showLabel && shape.label && <text x={label.x} y={label.y + 6} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                {showLabel && renderNodeLabel(shape)}
               </g>
             );
           }
           if (shape.type === "ellipse") {
-            const labelText = shape.label ? displayLabel(shape.label) : "";
             if (shape.primitive === "user") {
               return (
                 <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
                   <circle cx={label.x} cy={shape.y + 24} r="12" fill="var(--diagram-node-accent)" stroke={componentColor} strokeWidth="2" />
                   <path d={`M ${label.x - 24} ${shape.y + 59} C ${label.x - 16} ${shape.y + 42}, ${label.x + 16} ${shape.y + 42}, ${label.x + 24} ${shape.y + 59}`} fill="none" stroke={componentColor} strokeLinecap="round" strokeWidth="2.5" />
-                  {showLabel && shape.label && <text x={label.x} y={shape.y + shape.height - 8} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                  {showLabel && renderNodeLabel(shape)}
                 </g>
               );
             }
@@ -1203,7 +1254,7 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                     <path d={`M ${shape.x + shape.width - 47} ${shape.y + 32} L ${shape.x + shape.width - 38} ${shape.y + 41} L ${shape.x + shape.width - 22} ${shape.y + 23}`} fill="none" stroke={componentColor} strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" />
                   </>
                 )}
-                {showLabel && shape.label && <text x={label.x} y={shape.y + shape.height - 15} textAnchor="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}><title>{shape.label}</title>{labelText}</text>}
+                {showLabel && renderNodeLabel(shape)}
               </g>
             );
           }
@@ -1226,7 +1277,8 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
               x: (endpoints.start.x + endpoints.end.x) / 2,
               y: (endpoints.start.y + endpoints.end.y) / 2
             };
-            const labelText = shape.label ? displayLabel(shape.label) : "";
+            const connectorLabel = connectorLabelText(shape.label);
+            const labelText = connectorLabel ? displayLabel(connectorLabel) : "";
             return (
               <g key={shape.id} onDoubleClick={(event) => startEditing(event, shape)}>
                 <defs>
@@ -1247,9 +1299,9 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                   strokeWidth={isNoteLink ? "1.6" : "2"}
                   markerEnd={isNoteLink ? undefined : `url(#${markerId})`}
                 />
-                {!isNoteLink && showLabel && shape.label && (
+                {!isNoteLink && showLabel && connectorLabel && (
                   <text x={midpoint.x} y={midpoint.y + 4} textAnchor="middle" dominantBaseline="middle" fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight} paintOrder="stroke" stroke="var(--diagram-node-bg)" strokeLinecap="round" strokeLinejoin="round" strokeWidth="7">
-                    <title>{shape.label}</title>
+                    <title>{connectorLabel}</title>
                     {labelText}
                   </text>
                 )}
@@ -1314,8 +1366,9 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
             if (event.key === "Enter") commitEditing();
             if (event.key === "Escape") cancelEditing();
           }}
+          placeholder={editingShape.type === "arrow" ? CONNECTOR_LABEL_PLACEHOLDER : undefined}
           style={{ fontSize: editorFontSize, left: editorPosition.x, top: editorPosition.y, width: editorWidth }}
-          aria-label="Edit component title"
+          aria-label={editingShape.type === "arrow" ? "Edit connection label" : "Edit component title"}
         />
       )}
       {indexChooser && (

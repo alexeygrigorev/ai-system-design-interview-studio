@@ -9,6 +9,10 @@ STACK="${STACK:-ai-systmem-design-studio}"
 DOMAIN="${DOMAIN:-sds.dtcdev.click}"
 ZONE="${ZONE:-Z05963572WVWFHDQZH5NE}"        # authoritative dtcdev.click zone
 PASSPHRASE="${STUDIO_PASSPHRASE:-aislgym}"   # passphrase gate (same default as the gym)
+# Model id: single source of truth is the ZaiModel default in the template. Passed
+# explicitly because `aws cloudformation deploy` keeps the previous value for any
+# parameter not in --parameter-overrides, so a changed default alone never ships.
+ZAI_MODEL="${ZAI_MODEL:-$(bash scripts/zai-model-id.sh)}"
 
 if [ -z "${ZAI_API_KEY:-}" ]; then
   echo "ERROR: ZAI_API_KEY is not set. Export it or pass via env." >&2
@@ -70,10 +74,14 @@ aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
   --parameter-overrides \
     CodeBucket="$BUCKET" CodeKey="$KEY" \
     DomainName="$DOMAIN" HostedZoneId="$ZONE" \
-    ZaiApiKey="$ZAI_API_KEY" \
+    ZaiApiKey="$ZAI_API_KEY" ZaiModel="$ZAI_MODEL" \
     Passphrase="$PASSPHRASE" SessionSecret="$SESSION_SECRET" \
     AuthClientId="$AUTH_CLIENT_ID" AuthIssuer="$AUTH_ISSUER" AuthJwksUrl="$AUTH_JWKS_URL"
 
 echo "==> outputs"
 aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
   --query "Stacks[0].Outputs" --output table
+
+echo "==> deployed model (Lambda ZAI_MODEL only)"
+aws lambda get-function-configuration --region "$REGION" --function-name ai-systmem-design-studio \
+  --query 'Environment.Variables.ZAI_MODEL' --output text || echo "    (could not read ZAI_MODEL)"

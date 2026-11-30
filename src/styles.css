@@ -397,31 +397,43 @@ button:disabled {
   text-decoration: line-through;
 }
 
-.hint-explanation {
-  background: var(--text);
-  border-radius: 6px;
-  box-shadow: 0 10px 24px var(--menu-shadow);
-  color: var(--surface);
-  left: calc(100% + 10px);
-  max-width: 260px;
-  opacity: 0;
-  font-size: 12px;
-  line-height: 1.35;
-  padding: 8px 10px;
-  pointer-events: none;
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  transition: opacity 120ms ease;
-  visibility: hidden;
-  width: max-content;
-  z-index: 30;
+.hints-popover {
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+  overflow: hidden;
+  width: min(300px, calc(100vw - 28px));
 }
 
-.hint-item:hover .hint-explanation,
-.hint-item:focus-within .hint-explanation {
-  opacity: 1;
-  visibility: visible;
+.hints-popover .hint-checklist {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.hint-item.active label span {
+  color: var(--active-text);
+}
+
+.hint-item label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hint-detail {
+  border-top: 1px solid var(--soft-border);
+  color: var(--text-muted);
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 1.35;
+  margin: 8px 0 0;
+  min-height: calc(2 * 1.35em);
+  padding-top: 8px;
+}
+
+.hint-detail.empty {
+  font-style: italic;
 }
 
 .diagram-text-popover {
@@ -666,7 +678,15 @@ button:disabled {
 }
 
 .connector-label-editor {
-  box-shadow: none;
+  box-shadow: 0 0 0 1px var(--soft-border);
+}
+
+/* Placeholder is a hint only: muted + italic so it never reads as a saved label. */
+.label-editor::placeholder {
+  color: var(--text-soft);
+  font-style: italic;
+  font-weight: 400;
+  opacity: 1;
 }
 
 .note-label-editor {
@@ -1124,11 +1144,4 @@ button:disabled {
     min-height: 40px;
   }
 
-  .hint-explanation {
-    bottom: calc(100% + 6px);
-    left: 0;
-    max-width: 240px;
-    top: auto;
-    transform: none;
-  }
 }

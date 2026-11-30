@@ -34,7 +34,8 @@ Parameters:
     Description: Z.AI (Anthropic-compatible) API key
   ZaiModel:
     Type: String
-    Default: glm-5.2
+    Default: glm-5.3-flash
+    Description: Z.AI model id. scripts/deploy.sh always passes this default explicitly (aws cloudformation deploy would otherwise keep the previous value).
   ZaiBaseUrl:
     Type: String
     Default: https://api.z.ai/api/anthropic
