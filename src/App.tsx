@@ -1,13 +1,26 @@
-import { Download, FileText, Lightbulb, ListRestart, Loader2, MessagesSquare, Moon, MoreVertical, Play, Redo2, RotateCcw, Send, Sun, Trash2, Undo2, User } from "lucide-react";
+import { Download, FileText, FolderOpen, Lightbulb, ListRestart, Loader2, MessagesSquare, Moon, MoreVertical, Play, Redo2, RotateCcw, Send, Sun, Trash2, Undo2, User, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getHealth, requestInterviewBrief, requestInterviewTurnStream, type HealthStatus } from "./api";
 import { resolveChatKeyAction } from "./chatInput";
 import { DiagramBoard } from "./DiagramBoard";
 import { connectorLabelText, withoutPlaceholderConnectorLabels } from "./diagramLabels";
 import { interviewProblems } from "./questionBank";
+import {
+  deleteSavedSession,
+  loadPersistedState,
+  loadSavedSessions,
+  restoreSessionSnapshot,
+  savePersistedState,
+  saveSessionToLibrary,
+  SESSION_STORAGE_KEY,
+  type PersistedState,
+  type RestoredSessionState,
+  type SavedSessionEntry,
+  type SessionSnapshot
+} from "./savedSessions";
+import { SavedSessionsList } from "./SavedSessionsList";
 import type { CandidateLevel, ChatMessage, DiagramShape, InterviewBrief, Persona, SessionConfig } from "./types";
 
-const SESSION_STORAGE_KEY = "ai-system-design-trainer.session.v1";
 const THEME_STORAGE_KEY = "ai-system-design-trainer.theme.v1";
 const SVG_THEME_VARIABLES = [
   "--canvas-bg",
@@ -21,23 +34,6 @@ const SVG_THEME_VARIABLES = [
   "--note-bg",
   "--text-strong"
 ];
-
-interface PersistedState {
-  level: CandidateLevel;
-  duration: number;
-  persona: Persona | "random";
-  topic: string;
-  customTopic: string;
-  messages: ChatMessage[];
-  answer: string;
-  shapes: DiagramShape[];
-  screen: "setup" | "interview";
-  activePersona: Persona;
-  activeTopic: string;
-  activeConstraints: string[];
-  activeBrief?: InterviewBrief;
-  remainingSeconds: number;
-}
 
 const hiddenTechnicalRequirementPhrases = [
   "automated evaluation",
@@ -215,28 +211,6 @@ function downloadTextFile(filename: string, content: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
-function isSessionSnapshot(value: unknown): value is {
-  answer?: unknown;
-  messages?: unknown;
-  remainingSeconds?: unknown;
-  session?: Partial<SessionConfig>;
-  shapes?: unknown;
-} {
-  return typeof value === "object" && value !== null && "session" in value;
-}
-
-function loadPersistedState(): Partial<PersistedState> {
-  try {
-    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    if (!parsed || typeof parsed !== "object" || parsed.screen !== "interview" || !parsed.activeBrief) return {};
-    return parsed;
-  } catch {
-    return {};
-  }
-}
-
 function loadPersistedTheme() {
   return window.localStorage.getItem(THEME_STORAGE_KEY) === "dark";
 }
@@ -250,7 +224,10 @@ function exportedSvgThemeCss() {
 }
 
 function App() {
-  const [persistedState] = useState(loadPersistedState);
+  const [persistedState] = useState(() => loadPersistedState());
+  const [savedSessions, setSavedSessions] = useState<SavedSessionEntry[]>(() => loadSavedSessions());
+  const [showSavedSessionsModal, setShowSavedSessionsModal] = useState(false);
+  const [sessionKey, setSessionKey] = useState(0);
   const [darkMode, setDarkMode] = useState(loadPersistedTheme);
   const [level, setLevel] = useState<CandidateLevel>(persistedState.level ?? "senior");
   const [duration, setDuration] = useState(persistedState.duration ?? 45);
@@ -369,7 +346,7 @@ function App() {
       activeBrief,
       remainingSeconds
     };
-    window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(nextState));
+    savePersistedState(nextState);
   }, [
     activeConstraints,
     activeBrief,
@@ -413,6 +390,17 @@ function App() {
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, []);
 
+  useEffect(() => {
+    if (!showSavedSessionsModal) return undefined;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setShowSavedSessionsModal(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showSavedSessionsModal]);
+
   function updateTopic(nextTopic: string) {
     setTopic(nextTopic);
   }
@@ -454,6 +442,7 @@ function App() {
     setCornerPanel(null);
     setCheckedHints([]);
     setRemainingSeconds(duration * 60);
+    setSessionKey((current) => current + 1);
     setScreen("interview");
 
     try {
@@ -533,12 +522,13 @@ function App() {
     setCornerPanel(null);
     setCheckedHints([]);
     setRemainingSeconds(duration * 60);
+    setSessionKey((current) => current + 1);
     setScreen("interview");
   }
 
   function saveSessionSnapshot() {
     closeSessionMenu();
-    const snapshot = {
+    const snapshot: SessionSnapshot = {
       savedAt: new Date().toISOString(),
       session,
       messages,
@@ -546,11 +536,52 @@ function App() {
       remainingSeconds,
       answer
     };
+    if (session.brief) {
+      try {
+        setSavedSessions(saveSessionToLibrary(snapshot));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not save session to browser library.");
+      }
+    }
     downloadTextFile(
       `${filenamePart(activeTopic)}-session.json`,
       `${JSON.stringify(snapshot, null, 2)}\n`,
       "application/json"
     );
+  }
+
+  function applyRestoredSession(restored: RestoredSessionState) {
+    setLevel(restored.level);
+    setDuration(restored.duration);
+    setPersona(restored.persona);
+    setTopic(restored.topic);
+    setCustomTopic(restored.customTopic);
+    setActivePersona(restored.activePersona);
+    setActiveTopic(restored.activeTopic);
+    setActiveConstraints(restored.activeConstraints);
+    setActiveBrief(restored.activeBrief);
+    setMessages(restored.messages);
+    setShapes(restored.shapes);
+    setAnswer(restored.answer);
+    setRemainingSeconds(restored.remainingSeconds);
+    setCornerPanel(null);
+    setCheckedHints([]);
+    setError("");
+    setShowSavedSessionsModal(false);
+    setSessionKey((current) => current + 1);
+    setScreen("interview");
+  }
+
+  function loadSavedSessionEntry(entry: SavedSessionEntry) {
+    try {
+      applyRestoredSession(restoreSessionSnapshot(entry.snapshot));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load saved session.");
+    }
+  }
+
+  function removeSavedSession(id: string) {
+    setSavedSessions(deleteSavedSession(id));
   }
 
   function saveDiagramSvg() {
@@ -579,37 +610,7 @@ function App() {
   async function loadSessionSnapshot(file: File) {
     try {
       const parsed = JSON.parse(await file.text()) as unknown;
-      if (!isSessionSnapshot(parsed) || !parsed.session) {
-        throw new Error("This file is not a saved interview session.");
-      }
-      const loadedSession = parsed.session;
-      if (!loadedSession.brief || !loadedSession.topic || !loadedSession.persona || !loadedSession.level || !loadedSession.duration) {
-        throw new Error("The saved session is missing interview details.");
-      }
-      const loadedMessages = Array.isArray(parsed.messages) ? parsed.messages as ChatMessage[] : [];
-      const loadedShapes = Array.isArray(parsed.shapes) ? parsed.shapes as DiagramShape[] : [];
-      const loadedAnswer = typeof parsed.answer === "string" ? parsed.answer : "";
-      const loadedRemainingSeconds = typeof parsed.remainingSeconds === "number"
-        ? parsed.remainingSeconds
-        : loadedSession.duration * 60;
-
-      setLevel(loadedSession.level);
-      setDuration(loadedSession.duration);
-      setPersona(loadedSession.persona);
-      setTopic("__custom__");
-      setCustomTopic(loadedSession.topic);
-      setActivePersona(loadedSession.persona);
-      setActiveTopic(loadedSession.topic);
-      setActiveConstraints(loadedSession.constraints ?? []);
-      setActiveBrief(loadedSession.brief);
-      setMessages(loadedMessages);
-      setShapes(withoutPlaceholderConnectorLabels(loadedShapes));
-      setAnswer(loadedAnswer);
-      setRemainingSeconds(loadedRemainingSeconds);
-      setCornerPanel(null);
-      setCheckedHints([]);
-      setError("");
-      setScreen("interview");
+      applyRestoredSession(restoreSessionSnapshot(parsed));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load saved session.");
     }
@@ -695,9 +696,12 @@ function App() {
             }}
             type="file"
           />
-          <button className="setup-load" onClick={() => loadSessionInputRef.current?.click()} type="button">
-            Load saved session
-          </button>
+          <SavedSessionsList
+            sessions={savedSessions}
+            onLoad={loadSavedSessionEntry}
+            onDelete={removeSavedSession}
+            onImportFile={() => loadSessionInputRef.current?.click()}
+          />
         </section>
       </main>
     );
@@ -705,8 +709,20 @@ function App() {
 
   return (
     <main className="interview-shell">
+      <input
+        ref={loadSessionInputRef}
+        accept="application/json,.json"
+        className="visually-hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void loadSessionSnapshot(file);
+          event.target.value = "";
+        }}
+        type="file"
+      />
       <section className="workspace">
         <DiagramBoard
+          key={sessionKey}
           shapes={shapes}
           setShapes={setShapes}
           sessionControls={({ canRedo, canUndo, clearCanvas, redo, undo }) => (
@@ -731,9 +747,20 @@ function App() {
                     <RotateCcw size={16} />
                     Restart problem
                   </button>
-                  <button onClick={saveSessionSnapshot} type="button">
+                  <button onClick={saveSessionSnapshot} disabled={preparingOpening || !activeBrief} type="button">
                     <Download size={16} />
                     Save session
+                  </button>
+                  <button
+                    onClick={() => {
+                      closeSessionMenu();
+                      setShowSavedSessionsModal(true);
+                    }}
+                    disabled={busy}
+                    type="button"
+                  >
+                    <FolderOpen size={16} />
+                    Load saved session
                   </button>
                   <button onClick={saveDiagramSvg} type="button">
                     <Download size={16} />
@@ -882,6 +909,37 @@ function App() {
         </div>
 
       </aside>
+      {showSavedSessionsModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setShowSavedSessionsModal(false)}
+          role="presentation"
+        >
+          <div
+            className="modal-dialog saved-sessions-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Saved sessions"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              className="icon-button modal-close"
+              onClick={() => setShowSavedSessionsModal(false)}
+              aria-label="Close saved sessions"
+              title="Close"
+              type="button"
+            >
+              <X size={17} />
+            </button>
+            <SavedSessionsList
+              sessions={savedSessions}
+              onLoad={loadSavedSessionEntry}
+              onDelete={removeSavedSession}
+              onImportFile={() => loadSessionInputRef.current?.click()}
+            />
+          </div>
+        </div>
+      )}
     </main>
   );
 }
