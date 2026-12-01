@@ -1090,6 +1090,7 @@ button:disabled {
 
 .message .markdown {
   color: var(--text-strong);
+  line-height: 1.45;
   min-width: 0;
 }
 
@@ -1102,10 +1103,12 @@ button:disabled {
 }
 
 .message .markdown p {
+  color: inherit;
   white-space: pre-wrap;
 }
 
 .message .markdown .md-heading {
+  color: inherit;
   font-weight: 700;
   margin-top: 4px;
 }
@@ -1117,24 +1120,36 @@ button:disabled {
 
 .message .markdown ul,
 .message .markdown ol {
+  color: inherit;
   padding-left: 22px;
+}
+
+.message .markdown li {
+  color: inherit;
 }
 
 .message .markdown li + li {
   margin-top: 3px;
 }
 
+.message .markdown strong,
+.message .markdown em {
+  color: inherit;
+}
+
 .message .markdown code {
-  background: var(--muted-bg);
+  background: color-mix(in srgb, var(--text-strong) 7%, transparent);
   border-radius: 4px;
+  color: inherit;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.92em;
   padding: 1px 4px;
 }
 
 .message .markdown pre {
-  background: var(--muted-bg);
+  background: color-mix(in srgb, var(--text-strong) 7%, transparent);
   border-radius: 6px;
+  color: inherit;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   overflow-x: auto;

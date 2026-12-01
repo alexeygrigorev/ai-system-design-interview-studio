@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { parseInline, parseMarkdown } from "./markdown";
 import { wrapNoteText } from "./diagramLabels";
@@ -42,4 +43,12 @@ test("wrapNoteText wraps, splits long words and ellipsizes", () => {
   assert.equal(out.length, 2);
   assert.ok(out[1].endsWith("..."));
   assert.ok(out.every((l) => l.length <= 7 + 3));
+});
+
+test("markdown paragraphs inherit message text color instead of muted global p color", () => {
+  const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+  const markdownBlock = css.match(/\.message\s+\.markdown\s*\{[^}]*\}/)?.[0] ?? "";
+  const paragraphBlock = css.match(/\.message\s+\.markdown\s+p\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(markdownBlock, /color:\s*var\(--text-strong\);/);
+  assert.match(paragraphBlock, /color:\s*(inherit|var\(--text-strong\));/);
 });
