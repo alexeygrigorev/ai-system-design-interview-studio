@@ -46,7 +46,7 @@ test("an empty transcript prompts the same single opener shown in the UI", async
   assert.ok(messages[1].content.includes(`Opening interviewer question:\n${openingQuestion}\n`));
   assert.ok(messages[1].content.includes("The assistant must support private documents."));
   assert.equal(messages[1].content.match(/\?/g)?.length, 1);
-  assert.match(messages.at(-1)!.content, /asking only the opening clarification question/);
+  assert.ok(messages.at(-1)!.content.endsWith(`Reply verbatim with this opening question and no other text: ${openingQuestion}`));
 });
 
 for (const opener of [openingQuestion, "Let's begin. What would you ask or establish first?"]) {
@@ -57,6 +57,10 @@ for (const opener of [openingQuestion, "Let's begin. What would you ask or estab
       messages: [{ role: "assistant", content: `Problem: ${session.topic}\n\n${opener}` }, answer]
     });
     assert.deepEqual(messages.slice(2, -1), [answer]);
-    assert.match(messages.at(-1)!.content, /Ask the next best single follow-up question only/);
+    const task = messages.at(-1)!.content;
+    assert.match(task, /Ask one concise follow-up question about one point/);
+    assert.match(task, /Omit answer choices, examples, and suggested mechanisms, including possible actions/);
+    assert.match(task, /Ground any premise in the stated problem or established candidate evidence/);
+    assert.match(task, /Frame new failure scenarios as hypothetical/);
   });
 }
