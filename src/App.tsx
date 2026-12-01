@@ -5,6 +5,7 @@ import { resolveChatKeyAction } from "./chatInput";
 import { DiagramBoard } from "./DiagramBoard";
 import { connectorLabelText, withoutPlaceholderConnectorLabels } from "./diagramLabels";
 import { MarkdownText } from "./MarkdownText";
+import { openingQuestion } from "./interviewOpening";
 import { interviewProblems } from "./questionBank";
 import {
   deleteSavedSession,
@@ -111,7 +112,7 @@ ${requirementBlock}
 Examples:
 ${examples}
 
-Let's begin. What would you ask or establish first?`;
+${openingQuestion}`;
 }
 
 function openingPlaceholder(topic: string) {

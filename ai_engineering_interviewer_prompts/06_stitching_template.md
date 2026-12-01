@@ -22,10 +22,8 @@ Candidate level: senior
 Interview duration: 45 minutes
 Interview topic: Design a RAG-based customer support assistant for an e-commerce company.
 Feedback mode: end_only
-Constraints:
-- Must support private customer data
-- Must escalate refund disputes to a human
-- Must optimize for low hallucination risk
+
+Use the provided problem brief for scenario facts and constraints. The topic and interview settings guide selection and pacing of questions. Follow the live interview rules throughout the session.
 </SESSION_CONFIGURATION>
 
 <PERSONA_BEHAVIOR_PROMPT>
@@ -41,5 +39,4 @@ Session config = what interview to run
 Persona prompt = how to behave
 ```
 
-Important rule:
-The persona prompt should never redefine the rubric. It should only change the interviewer’s interaction style.
+The persona prompt sets the interviewer’s interaction style. The base rubric and live interview rules apply to every persona.
