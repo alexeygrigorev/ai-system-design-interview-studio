@@ -219,8 +219,11 @@ export async function buildTurnMessages(projectRoot: string, request: TurnReques
   const diagramContext = buildDiagramPromptContext(request.canvasSummary);
   const transcript = transcriptMessages(request.messages);
   const instruction = transcript.length === 0
-    ? "Start the interview by asking only the opening clarification question from the problem prompt."
-    : "Continue the interview from the transcript. Ask the next best single follow-up question only.";
+    ? `Reply verbatim with this opening question and no other text: ${openingQuestion}`
+    : `Ask one concise follow-up question about one point raised by the candidate's latest answer or relevant diagram evidence. End the turn there.
+Leave the answer open. Omit answer choices, examples, and suggested mechanisms, including possible actions when asking what the system should do.
+Ground any premise in the stated problem or established candidate evidence. Frame new failure scenarios as hypothetical.
+If the candidate asked for clarification, answer it briefly from stated facts before asking your one question.`;
 
   return [
     { role: "system", content: systemPrompt },
@@ -228,13 +231,11 @@ export async function buildTurnMessages(projectRoot: string, request: TurnReques
     ...transcript,
     {
       role: "user",
-      content: `Current interviewer task:
-${instruction}
-
-Current diagram text context:
+      content: `Current diagram text context:
 ${diagramContext.textContext}
 
-Use only the diagram text context as canvas evidence. Follow the live interview rules. When continuing, use the candidate's latest answer and any relevant diagram evidence to pick one focus.`
+Current interviewer task:
+${instruction}`
     }
   ] satisfies ChatMessage[];
 }
