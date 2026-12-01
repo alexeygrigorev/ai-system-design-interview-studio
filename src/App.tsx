@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getHealth, requestInterviewBrief, requestInterviewTurnStream, type HealthStatus } from "./api";
 import { resolveChatKeyAction } from "./chatInput";
 import { DiagramBoard } from "./DiagramBoard";
-import { connectorLabelText, withoutPlaceholderConnectorLabels } from "./diagramLabels";
+import { withoutPlaceholderConnectorLabels } from "./diagramLabels";
 import { MarkdownText } from "./MarkdownText";
 import { openingQuestion } from "./interviewOpening";
 import { interviewProblems } from "./questionBank";
@@ -21,6 +21,12 @@ import {
   type SessionSnapshot
 } from "./savedSessions";
 import { SavedSessionsList } from "./SavedSessionsList";
+import {
+  diagramTextSummary,
+  filenamePart,
+  formatSessionMarkdown,
+  sessionMarkdownFilename
+} from "./sessionExport";
 import type { CandidateLevel, ChatMessage, DiagramShape, InterviewBrief, Persona, SessionConfig } from "./types";
 
 const THEME_STORAGE_KEY = "ai-system-design-trainer.theme.v1";
@@ -139,66 +145,6 @@ function formatTimer(seconds: number) {
   const minutes = Math.floor(safeSeconds / 60);
   const remainingSeconds = safeSeconds % 60;
   return `${minutes}:${String(remainingSeconds).padStart(2, "0")}`;
-}
-
-function shapeName(shape: DiagramShape) {
-  return shape.label?.trim() || shape.primitive?.replace("-", " ") || shape.type;
-}
-
-function shapeKind(shape: DiagramShape) {
-  if (shape.primitive === "vector-index" && shape.indexKind) return `${shape.indexKind} index`;
-  return shape.primitive?.replace("-", " ") ?? shape.type;
-}
-
-function diagramTextSummary(shapes: DiagramShape[]) {
-  if (!shapes.length) return "No diagram components provided.";
-
-  const components = shapes.filter((shape) => shape.type === "rect" || shape.type === "ellipse");
-  const notes = shapes.filter((shape) => shape.type === "note");
-  const arrows = shapes.filter((shape) => shape.type === "arrow");
-  const byId = new Map(shapes.map((shape) => [shape.id, shape]));
-  const connectedIds = new Set<string>();
-
-  const componentLines = components.length
-    ? components.map((shape) => `- ${shapeName(shape)} (${shapeKind(shape)})`)
-    : ["- None detected."];
-  const noteLines = notes.length
-    ? notes.map((shape) => `- ${shapeName(shape)}`)
-    : ["- None detected."];
-  const relationshipLines = arrows.length
-    ? arrows.map((arrow) => {
-      const source = arrow.sourceId ? byId.get(arrow.sourceId) : undefined;
-      const target = arrow.targetId ? byId.get(arrow.targetId) : undefined;
-      if (!source || !target) return "- Unconnected connector";
-      connectedIds.add(source.id);
-      connectedIds.add(target.id);
-      const edgeLabel = connectorLabelText(arrow.label);
-      const label = edgeLabel ? ` (${edgeLabel})` : "";
-      return `- ${shapeName(source)} -> ${shapeName(target)}${label}`;
-    })
-    : ["- None detected."];
-  const unconnected = [...components, ...notes].filter((shape) => !connectedIds.has(shape.id));
-  const unconnectedLines = unconnected.length
-    ? unconnected.map((shape) => `- ${shapeName(shape)} (${shapeKind(shape)})`)
-    : ["- None detected."];
-
-  return [
-    "Components:",
-    ...componentLines,
-    "",
-    "Notes:",
-    ...noteLines,
-    "",
-    "Relationships inferred from arrows:",
-    ...relationshipLines,
-    "",
-    "Unconnected or non-relationship artifacts:",
-    ...unconnectedLines
-  ].join("\n");
-}
-
-function filenamePart(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "interview";
 }
 
 function downloadTextFile(filename: string, content: string, type: string) {
@@ -552,6 +498,22 @@ function App() {
     );
   }
 
+  function exportSessionMarkdown() {
+    closeSessionMenu();
+    const markdown = formatSessionMarkdown({
+      exportedAt: new Date().toISOString(),
+      session,
+      messages,
+      shapes,
+      remainingSeconds
+    });
+    downloadTextFile(
+      sessionMarkdownFilename(activeTopic),
+      markdown,
+      "text/markdown;charset=utf-8"
+    );
+  }
+
   function applyRestoredSession(restored: RestoredSessionState) {
     setLevel(restored.level);
     setDuration(restored.duration);
@@ -752,6 +714,10 @@ function App() {
                   <button onClick={saveSessionSnapshot} disabled={preparingOpening || !activeBrief} type="button">
                     <Download size={16} />
                     Save session
+                  </button>
+                  <button onClick={exportSessionMarkdown} disabled={preparingOpening || !activeBrief} type="button">
+                    <FileText size={16} />
+                    Export Markdown
                   </button>
                   <button
                     onClick={() => {
