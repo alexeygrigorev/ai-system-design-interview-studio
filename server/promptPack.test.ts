@@ -59,7 +59,7 @@ for (const opener of [openingQuestion, "Let's begin. What would you ask or estab
       messages: [{ role: "assistant", content: `Problem: ${session.topic}\n\n${opener}` }, priorQuestion, answer]
     });
     assert.ok(messages.at(-1)!.content.includes(JSON.stringify([priorQuestion, answer])));
-    assert.ok(messages.every((message) => message.role !== "assistant"));
+    assert.deepEqual(messages.map((message) => message.role), ["system", "system", "user", "user"]);
     assert.equal(messages[1].role, "system");
     const task = messages[1].content;
     assert.match(task, /Ask one short, open follow-up about a single point/);
