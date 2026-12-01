@@ -53,16 +53,18 @@ test("an empty transcript prompts the same single opener shown in the UI", async
 for (const opener of [openingQuestion, "Let's begin. What would you ask or establish first?"]) {
   test(`follow-up uses the candidate's answer after "${opener}"`, async () => {
     const answer = { role: "user", content: "I'd start by clarifying who can access the documents." } as const;
+    const priorQuestion = { role: "assistant", content: "Who uses the assistant and what does it do?" } as const;
     const messages = await buildTurnMessages(root, {
       session,
-      messages: [{ role: "assistant", content: `Problem: ${session.topic}\n\n${opener}` }, answer]
+      messages: [{ role: "assistant", content: `Problem: ${session.topic}\n\n${opener}` }, priorQuestion, answer]
     });
-    assert.deepEqual(messages.slice(3, -1), [answer]);
+    assert.ok(messages.at(-1)!.content.includes(JSON.stringify([priorQuestion, answer])));
+    assert.ok(messages.every((message) => message.role !== "assistant"));
     assert.equal(messages[1].role, "system");
     const task = messages[1].content;
-    assert.match(task, /Ask one concise follow-up question about one point/);
-    assert.match(task, /Omit answer choices, examples, and suggested mechanisms/);
-    assert.match(task, /remove any list of possible answers, including alternatives joined by "or"/);
+    assert.match(task, /Ask one short, open follow-up about a single point/);
+    assert.match(task, /If the draft asks for both, keep only the first question/);
+    assert.match(task, /Leave out possible answers, including examples, alternatives, and mechanisms/);
     assert.match(task, /Ground any premise in the stated problem or established candidate evidence/);
     assert.match(task, /Frame new failure scenarios as hypothetical/);
   });
