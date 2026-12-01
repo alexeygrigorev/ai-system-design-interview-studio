@@ -221,7 +221,8 @@ export async function buildTurnMessages(projectRoot: string, request: TurnReques
   const instruction = transcript.length === 0
     ? `Reply verbatim with this opening question and no other text: ${openingQuestion}`
     : `Ask one concise follow-up question about one point raised by the candidate's latest answer or relevant diagram evidence. End the turn there.
-Leave the answer open. Omit answer choices, examples, and suggested mechanisms, including possible actions when asking what the system should do.
+Leave the answer open. Name the subject of the question and stop there. Omit answer choices, examples, and suggested mechanisms.
+Before replying, remove any list of possible answers, including alternatives joined by "or". This applies to requirements such as audiences and workflows as well as technical choices. For example, an open question is "Who is the primary user?" It ends before naming any possible users.
 Ground any premise in the stated problem or established candidate evidence. Frame new failure scenarios as hypothetical.
 If the candidate asked for clarification, answer it briefly from stated facts before asking your one question.`;
 

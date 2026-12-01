@@ -59,7 +59,8 @@ for (const opener of [openingQuestion, "Let's begin. What would you ask or estab
     assert.deepEqual(messages.slice(2, -1), [answer]);
     const task = messages.at(-1)!.content;
     assert.match(task, /Ask one concise follow-up question about one point/);
-    assert.match(task, /Omit answer choices, examples, and suggested mechanisms, including possible actions/);
+    assert.match(task, /Omit answer choices, examples, and suggested mechanisms/);
+    assert.match(task, /remove any list of possible answers, including alternatives joined by "or"/);
     assert.match(task, /Ground any premise in the stated problem or established candidate evidence/);
     assert.match(task, /Frame new failure scenarios as hypothetical/);
   });
