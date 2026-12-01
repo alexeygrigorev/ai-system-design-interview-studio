@@ -4,6 +4,7 @@ import { getHealth, requestInterviewBrief, requestInterviewTurnStream, type Heal
 import { resolveChatKeyAction } from "./chatInput";
 import { DiagramBoard } from "./DiagramBoard";
 import { connectorLabelText, withoutPlaceholderConnectorLabels } from "./diagramLabels";
+import { MarkdownText } from "./MarkdownText";
 import { interviewProblems } from "./questionBank";
 import {
   deleteSavedSession,
@@ -874,7 +875,7 @@ function App() {
                   <span className="loading-dots" aria-hidden="true"><span /> <span /> <span /></span>
                 </div>
               )}
-              <p>{message.content || (busy && index === messages.length - 1 ? "..." : "")}</p>
+              <MarkdownText text={message.content || (busy && index === messages.length - 1 ? "..." : "")} />
               {preparingOpening && message.role === "assistant" && index === 0 && message.content === openingPlaceholder(activeTopic) && (
                 <div className="opening-skeleton" aria-hidden="true">
                   <span />

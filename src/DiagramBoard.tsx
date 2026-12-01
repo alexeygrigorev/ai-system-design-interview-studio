@@ -18,7 +18,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, Dispatch, ReactNode, SetStateAction } from "react";
 import { IndexIcon, QueueIcon } from "./diagramIcons";
-import { applyLabelEdit, CONNECTOR_LABEL_PLACEHOLDER, connectorLabelText, newConnectorShape } from "./diagramLabels";
+import { applyLabelEdit, CONNECTOR_LABEL_PLACEHOLDER, connectorLabelText, newConnectorShape, wrapNoteText } from "./diagramLabels";
 import {
   canDragSelectedShape,
   cloneSelectedShapes,
@@ -1594,7 +1594,11 @@ export function DiagramBoard({ shapes, setShapes, sessionControls }: DiagramBoar
                 <rect x={shape.x} y={shape.y} width={shape.width} height={shape.height} rx="6" fill="var(--note-bg)" stroke={noteColor} strokeWidth={strokeWidth} />
                 <text x={shape.x + 14} y={shape.y + 30} fill="var(--text-strong)" fontSize={shapeLabelSize} fontWeight={shapeLabelWeight}>
                   {showLabel && shape.label && <title>{shape.label}</title>}
-                  {showLabel && shape.label ? displayLabel(shape.label) : ""}
+                  {showLabel && shape.label
+                    ? wrapNoteText(shape.label, (Math.abs(shape.width) - 28) / (shapeLabelSize * 0.58), Math.max(1, Math.floor((Math.abs(shape.height) - 14) / (shapeLabelSize * 1.3)))).map((line, lineIndex) => (
+                      <tspan key={lineIndex} x={shape.x + 14} dy={lineIndex === 0 ? 0 : shapeLabelSize * 1.3}>{line}</tspan>
+                    ))
+                    : ""}
                 </text>
               </g>
             );
