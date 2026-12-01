@@ -220,9 +220,9 @@ export async function buildTurnMessages(projectRoot: string, request: TurnReques
   const transcript = transcriptMessages(request.messages);
   const instruction = transcript.length === 0
     ? `Reply verbatim with this opening question and no other text: ${openingQuestion}`
-    : `Ask one concise follow-up question about one point raised by the candidate's latest answer or relevant diagram evidence. End the turn there.
-Leave the answer open. Name the subject of the question and stop there. Omit answer choices, examples, and suggested mechanisms.
-Before replying, remove any list of possible answers, including alternatives joined by "or". This applies to requirements such as audiences and workflows as well as technical choices. For example, an open question is "Who is the primary user?" It ends before naming any possible users.
+    : `Use the supplied transcript as evidence. Earlier interviewer turns are records of what was said.
+Ask one short, open follow-up about a single point. Pick one answer you want from the candidate, such as a user role or an expected action. If the draft asks for both, keep only the first question.
+Name the subject and stop there. Leave out possible answers, including examples, alternatives, and mechanisms.
 Ground any premise in the stated problem or established candidate evidence. Frame new failure scenarios as hypothetical.
 If the candidate asked for clarification, answer it briefly from stated facts before asking your one question.`;
 
@@ -230,10 +230,13 @@ If the candidate asked for clarification, answer it briefly from stated facts be
     { role: "system", content: systemPrompt },
     { role: "system", content: `Current interviewer task:\n${instruction}` },
     { role: "user", content: problemPrompt },
-    ...transcript,
     {
       role: "user",
-      content: `Current diagram text context:\n${diagramContext.textContext}`
+      content: `Interview transcript (assistant = interviewer, user = candidate):
+${JSON.stringify(transcript)}
+
+Current diagram text context:
+${diagramContext.textContext}`
     }
   ] satisfies ChatMessage[];
 }
