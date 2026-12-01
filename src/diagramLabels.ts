@@ -63,3 +63,34 @@ export function newConnectorShape(id: string, source: ConnectorEndpoint, target:
     targetHandleId: target.handle.id
   };
 }
+
+/**
+ * Word-wrap note text to fit a box. Long words are hard-split, and when the text
+ * exceeds maxLines the last line is ellipsized so nothing runs out of the note.
+ */
+export function wrapNoteText(text: string, maxChars: number, maxLines: number): string[] {
+  const width = Math.max(4, Math.floor(maxChars));
+  const lines: string[] = [];
+  for (const paragraph of text.split(/\r?\n/)) {
+    let current = "";
+    for (const rawWord of paragraph.split(/\s+/).filter(Boolean)) {
+      let word = rawWord;
+      while (word.length > width) {
+        if (current) { lines.push(current); current = ""; }
+        lines.push(word.slice(0, width));
+        word = word.slice(width);
+      }
+      if (!current) current = word;
+      else if (current.length + 1 + word.length <= width) current += ` ${word}`;
+      else { lines.push(current); current = word; }
+    }
+    lines.push(current);
+  }
+  while (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const limit = Math.max(1, maxLines);
+  if (lines.length <= limit) return lines;
+  const kept = lines.slice(0, limit);
+  const last = kept[limit - 1];
+  kept[limit - 1] = `${last.length > width - 3 ? last.slice(0, width - 3) : last}...`;
+  return kept;
+}
