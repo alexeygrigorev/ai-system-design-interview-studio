@@ -39,17 +39,22 @@ async function readPromptFile(root: string, file: string) {
 }
 
 export async function buildSystemPrompt(projectRoot: string, session: SessionConfig) {
-  const [basePrompt, personaPrompt] = await Promise.all([
+  const [basePrompt, sessionTemplate, personaPrompt] = await Promise.all([
     readPromptFile(projectRoot, "01_base_ai_engineering_system_design_interviewer.md"),
+    readPromptFile(projectRoot, "02_session_configuration.md"),
     readPromptFile(projectRoot, personaFiles[session.persona])
   ]);
 
-  const sessionPrompt = `Session configuration:
-
-Candidate level: ${session.level}
-Interview duration: ${session.duration} minutes
-Interview topic: ${session.topic}
-Feedback mode: ${session.feedbackMode}`;
+  const sessionFields = {
+    level: session.level,
+    duration: session.duration,
+    topic: session.topic,
+    feedbackMode: session.feedbackMode
+  };
+  const sessionPrompt = sessionTemplate.replace(
+    /\{\{(level|duration|topic|feedbackMode)\}\}/g,
+    (_match, field: keyof typeof sessionFields) => String(sessionFields[field])
+  );
 
   return `${basePrompt}
 
@@ -59,8 +64,5 @@ ${personaPrompt}
 
 Application instructions:
 - The candidate may use a diagram canvas. Treat diagram text context as canvas evidence, not as a replacement for spoken reasoning.
-- Do not infer details that are not represented in the transcript or diagram text context.
-- Ask exactly one interviewer question per turn.
-- Keep interviewer turns concise.
 - For final assessment, base scores only on the transcript and canvas artifacts provided.`;
 }

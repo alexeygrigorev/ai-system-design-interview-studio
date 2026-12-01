@@ -1,6 +1,7 @@
 import express from "express";
 import path from "node:path";
 import cookieSession from "cookie-session";
+import { openingQuestion } from "../src/interviewOpening.js";
 import { buildDiagramPromptContext } from "./diagramContext.js";
 import { buildSystemPrompt, type SessionConfig } from "./promptPack.js";
 import { callZai, streamZai, type ChatMessage } from "./zaiClient.js";
@@ -129,14 +130,11 @@ function defaultBrief(topic: string, seedConstraints: string[]): InterviewBrief 
   return {
     problem: topic,
     context: "Treat this as a production AI system with real users, cost, safety, reliability, and observability concerns.",
-    constraints: seedConstraints.length ? seedConstraints.slice(0, 4) : [
-      "The design should cover quality, latency, cost, safety, and monitoring.",
-      "Ambiguous or high-risk outputs need a clear fallback or review path."
-    ],
+    constraints: seedConstraints.slice(0, 4),
     examples: [
       "A normal successful request.",
       "An ambiguous or low-confidence request.",
-      "A provider, retrieval, or tool failure."
+      "A request the system cannot complete."
     ]
   };
 }
@@ -191,8 +189,8 @@ ${formatList(brief.constraints, "No generated constraints.")}
 Examples:
 ${formatList(brief.examples, "No generated examples.")}
 
-Opening interviewer question shown to the candidate:
-Before drawing the architecture, what would you clarify about users, success criteria, data sources, scale, latency, safety, and constraints?
+Opening interviewer question:
+${openingQuestion}
 
 Use this problem prompt as the source of truth for the interview scenario. Do not ask the candidate to design the whole system before they have had a chance to clarify scope and assumptions.`;
 }
@@ -201,7 +199,9 @@ function isGeneratedOpeningMessage(message: ChatMessage) {
   return message.role === "assistant"
     && message.content.trim().startsWith("Problem:")
     && (
-      message.content.includes("Before drawing the architecture")
+      message.content.trimEnd().endsWith(openingQuestion)
+      || message.content.includes("What would you ask or establish first?")
+      || message.content.includes("Before drawing the architecture")
       || message.content.includes("Generating scenario details")
     );
 }
@@ -213,7 +213,7 @@ function transcriptMessages(messages: ChatMessage[]) {
   return messages;
 }
 
-async function buildTurnMessages(projectRoot: string, request: TurnRequest) {
+export async function buildTurnMessages(projectRoot: string, request: TurnRequest) {
   const systemPrompt = await buildSystemPrompt(projectRoot, request.session);
   const problemPrompt = buildProblemPrompt(request.session);
   const diagramContext = buildDiagramPromptContext(request.canvasSummary);
@@ -234,7 +234,7 @@ ${instruction}
 Current diagram text context:
 ${diagramContext.textContext}
 
-Use only the diagram text context as canvas evidence. Ask one concise question that responds to the candidate's latest answer and the current diagram.`
+Use only the diagram text context as canvas evidence. Follow the live interview rules. When continuing, use the candidate's latest answer and any relevant diagram evidence to pick one focus.`
     }
   ] satisfies ChatMessage[];
 }
