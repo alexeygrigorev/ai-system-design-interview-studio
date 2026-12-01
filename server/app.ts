@@ -228,15 +228,12 @@ If the candidate asked for clarification, answer it briefly from stated facts be
 
   return [
     { role: "system", content: systemPrompt },
+    { role: "system", content: `Current interviewer task:\n${instruction}` },
     { role: "user", content: problemPrompt },
     ...transcript,
     {
       role: "user",
-      content: `Current diagram text context:
-${diagramContext.textContext}
-
-Current interviewer task:
-${instruction}`
+      content: `Current diagram text context:\n${diagramContext.textContext}`
     }
   ] satisfies ChatMessage[];
 }
